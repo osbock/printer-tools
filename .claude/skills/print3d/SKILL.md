@@ -41,6 +41,8 @@ print3d print u1 cap.stl --tool 3 --change-at 2.85:2   # start red (tool 3), whi
 - `--change-at Z:TOOL` (repeatable) switches toolhead at the layer printed at
   height Z; designs that need it say which Z (e.g. holiday_gems/santa.py).
   Check the "switches to tool N at layer L" lines it prints.
+- `--no-tower` drops the prime tower for colour changes (faster, less
+  filament; the U1 still purges the new nozzle). Default keeps the tower.
 - After slicing, sanity-check the G-code: `grep -nE '^T[0-9]' plate.gcode`
   should show only the chosen tool, and the time/grams line should be plausible.
 - `--start` refuses if the printer is busy.

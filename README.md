@@ -50,4 +50,4 @@ sliced 1 model(s) -> santa.gcode  time 4m 41s, 1.49 g
   switches to tool 2 at layer 14 (Z 2.85)
 ```
 
-This uses OrcaSlicer's `--load-custom-gcodes` (a ToolChange per layer, the same as adding a filament change on the GUI's layer slider). The switch goes through the U1's normal tool-change sequence and prime tower, so it adds about 1½ minutes and 0.6 g for one change. Add `--set enable_prime_tower=0` to skip the tower; that's untested on the U1.
+This uses OrcaSlicer's `--load-custom-gcodes` (a ToolChange per layer, the same as adding a filament change on the GUI's layer slider). The switch goes through the U1's normal tool-change sequence and prime tower, so it adds about 1½ minutes and 0.6 g for one change. Add `--no-tower` to skip it: the Santa cap goes from 4m41s and 1.49 g to 3m09s and 0.88 g. The U1 still heats the new nozzle and runs its own purge macro (`SM_PRINT_PREEXTRUDE_FILAMENT`) at the switch; you lose only the wipe across the tower, so watch for a string or thin first line of the new colour. Not yet test-printed.

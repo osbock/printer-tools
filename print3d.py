@@ -340,9 +340,18 @@ def slice_models(profile, models, out_path, overrides=(), tool=1, changes=()):
     return out_path
 
 
+def process_overrides(a):
+    """--set values plus the shortcut flags."""
+    sets = list(a.set)
+    if a.no_tower:
+        sets.append("enable_prime_tower=0")
+    return sets
+
+
 def cmd_slice(a):
     out = a.output or os.path.join(os.getcwd(), (a.name or "plate") + ".gcode")
-    slice_models(a.profile, a.models, out, a.set, a.tool, parse_changes(a.change_at))
+    slice_models(a.profile, a.models, out, process_overrides(a), a.tool,
+                 parse_changes(a.change_at))
 
 
 # ---- printer ---------------------------------------------------------------
@@ -449,7 +458,8 @@ def cmd_send(a):
 def cmd_print(a):
     name = a.name or os.path.splitext(os.path.basename(a.models[0]))[0]
     out = os.path.join(tempfile.gettempdir(), f"{name}.gcode")
-    slice_models(a.profile, a.models, out, a.set, a.tool, parse_changes(a.change_at))
+    slice_models(a.profile, a.models, out, process_overrides(a), a.tool,
+                 parse_changes(a.change_at))
     send(a.profile, out, a.start)
 
 
@@ -480,6 +490,9 @@ def main():
                        help="override a process setting, e.g. --set sparse_infill_density=20%%")
         s.add_argument("--tool", type=int, default=1,
                        help="toolhead to print with, numbered from 1 like the printer (default 1 = T0)")
+        s.add_argument("--no-tower", action="store_true",
+                       help="no prime tower for colour changes (faster, less filament; "
+                            "the U1 still purges the new nozzle with its own macro)")
         s.add_argument("--change-at", action="append", default=[], metavar="Z:TOOL",
                        help="switch to TOOL at the layer printed at height Z (mm), "
                             "e.g. --change-at 2.85:2; repeatable")
