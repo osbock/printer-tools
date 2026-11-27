@@ -249,19 +249,68 @@ def filament_slots(profile, fil_path, tool, td):
     return paths
 
 
-def slice_models(profile, models, out_path, overrides=(), tool=1):
-    """tool is the printer's 1-based toolhead number (tool 2 = T1)."""
+def parse_changes(specs):
+    """["2.85:2", ...] -> [(2.85, 2), ...] sorted by height."""
+    out = []
+    for spec in specs:
+        z, sep, t = spec.partition(":")
+        try:
+            out.append((float(z), int(t)))
+        except ValueError:
+            sys.exit(f"--change-at wants Z:TOOL, e.g. 2.85:2 (got {spec!r})")
+        if not sep or out[-1][1] < 1:
+            sys.exit(f"--change-at wants Z:TOOL with TOOL from 1 (got {spec!r})")
+    return sorted(out)
+
+
+def changes_json(changes, colours, td):
+    """Per-layer tool changes in the format `OrcaSlicer --load-custom-gcodes`
+    reads (Orca 2.5.2: type/mode are enum names; extruder is 1-based)."""
+    items = [{"print_z": z, "type": "ToolChange", "extruder": t,
+              "color": colours[t - 1] if t - 1 < len(colours) else "",
+              "extra": ""} for z, t in changes]
+    path = os.path.join(td, "layer_changes.json")
+    with open(path, "w") as f:
+        json.dump({"mode": "MultiAsSingle", "gcodes": items}, f)
+    return path
+
+
+def report_changes(gcode_path):
+    """Where the tool changes actually landed: [(layer, z, tool), ...]."""
+    found, z, layer, current = [], None, 0, None
+    with open(gcode_path, errors="replace") as f:
+        for line in f:
+            if line.startswith(";Z:"):
+                z = line[3:].strip()
+            elif line.startswith("SET_PRINT_STATS_INFO") and "CURRENT_LAYER=" in line:
+                layer = int(line.split("CURRENT_LAYER=")[1].split()[0])
+            elif re.match(r"^T\d+\s*$", line):
+                t = int(line[1:]) + 1
+                if z is not None and current is not None and t != current:
+                    found.append((layer, z, t))   # a switch once layers have begun
+                current = t
+    return found
+
+
+def slice_models(profile, models, out_path, overrides=(), tool=1, changes=()):
+    """tool is the printer's 1-based toolhead number (tool 2 = T1).
+    changes: [(z, tool), ...] switch toolhead at the layer printed at height z."""
     p = profile_paths(profile)
     proc = overridden_process(p["process"], overrides)
     with tempfile.TemporaryDirectory() as td:
-        # one filament slot per toolhead up to the chosen one; every model is
-        # assigned to the chosen slot, so only that tool is used.
-        fils = ";".join(filament_slots(profile, p["filament"], tool, td))
+        # one filament slot per toolhead up to the highest one used; every
+        # model is assigned to `tool`, later layers switch per `changes`.
+        n_slots = max([tool] + [t for _, t in changes])
+        fils = filament_slots(profile, p["filament"], n_slots, td)
         cmd = [ORCA, "--load-settings", f"{p['machine']};{proc}",
-               "--load-filaments", fils,
+               "--load-filaments", ";".join(fils),
                "--load-filament-ids", ",".join([str(tool)] * len(models)),
                "--arrange", "1", "--orient", "0", "--slice", "0",
-               "--outputdir", td] + [os.path.abspath(m) for m in models]
+               "--outputdir", td]
+        if changes:
+            colours = [json.load(open(f))["filament_colour"][0] for f in fils]
+            cmd += ["--load-custom-gcodes", changes_json(changes, colours, td)]
+        cmd += [os.path.abspath(m) for m in models]
         # cwd=td: the CLI drops a 00000.log in its working directory
         r = subprocess.run(cmd, capture_output=True, text=True, cwd=td)
         produced = [f for f in os.listdir(td) if f.endswith(".gcode")]
@@ -281,12 +330,19 @@ def slice_models(profile, models, out_path, overrides=(), tool=1):
     print(f"sliced {len(models)} model(s) -> {out_path}  "
           f"time {info.get('estimated printing time (normal mode)', '?')}, "
           f"{info.get('total filament used [g]', '?')} g")
+    if changes:
+        landed = report_changes(out_path)
+        for layer, z, t in landed:
+            print(f"  switches to tool {t} at layer {layer} (Z {z})")
+        if len(landed) != len(changes):
+            sys.exit(f"expected {len(changes)} tool change(s) but found {len(landed)} "
+                     "in the G-code; check the heights against the layer list")
     return out_path
 
 
 def cmd_slice(a):
     out = a.output or os.path.join(os.getcwd(), (a.name or "plate") + ".gcode")
-    slice_models(a.profile, a.models, out, a.set, a.tool)
+    slice_models(a.profile, a.models, out, a.set, a.tool, parse_changes(a.change_at))
 
 
 # ---- printer ---------------------------------------------------------------
@@ -393,7 +449,7 @@ def cmd_send(a):
 def cmd_print(a):
     name = a.name or os.path.splitext(os.path.basename(a.models[0]))[0]
     out = os.path.join(tempfile.gettempdir(), f"{name}.gcode")
-    slice_models(a.profile, a.models, out, a.set, a.tool)
+    slice_models(a.profile, a.models, out, a.set, a.tool, parse_changes(a.change_at))
     send(a.profile, out, a.start)
 
 
@@ -424,6 +480,9 @@ def main():
                        help="override a process setting, e.g. --set sparse_infill_density=20%%")
         s.add_argument("--tool", type=int, default=1,
                        help="toolhead to print with, numbered from 1 like the printer (default 1 = T0)")
+        s.add_argument("--change-at", action="append", default=[], metavar="Z:TOOL",
+                       help="switch to TOOL at the layer printed at height Z (mm), "
+                            "e.g. --change-at 2.85:2; repeatable")
         if nm == "slice":
             s.add_argument("-o", "--output")
         else:

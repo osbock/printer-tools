@@ -8,6 +8,7 @@ Local 3D-printing tools. `print3d.py` slices STLs with the OrcaSlicer CLI and se
 ./print3d.py print u1 a.stl b.stl --name snowflakes      # slice + upload, don't start
 ./print3d.py print u1 a.stl b.stl --name snowflakes --start   # slice + upload + print
 ./print3d.py print u1 a.stl --tool 2 --start               # print with toolhead 2 (T1)
+./print3d.py print u1 cap.stl --tool 3 --change-at 2.85:2 --start   # red, white from Z 2.85
 ./print3d.py send  u1 plate.gcode --start                # upload an existing G-code
 ./print3d.py slice u1 a.stl --set sparse_infill_density=30% --set wall_loops=3
 ```
@@ -39,3 +40,14 @@ To change the default settings (layer height, filament, temps), slice anything i
 `u1` was imported from a GUI print: OrcaSlicer 2.5.2, "Snapmaker U1" printer, "0.20 Standard @Snapmaker U1 (0.4 nozzle)" process, "Bambu PLA Basic" filament (220 °C, bed 55 °C). A CLI slice reproduces that file's settings exactly, including the start and end G-code. Prime tower is turned off automatically for single-colour plates.
 
 `orca_vector_keys.json` lists which settings OrcaSlicer stores as lists (from `OrcaSlicer --export-settings`). Regenerate it if a future Orca version complains about a setting's format.
+
+## Colour change by layer
+
+`--change-at Z:TOOL` switches toolhead at the layer printed at height Z (repeatable, e.g. `--change-at 2.85:2 --change-at 4.05:4`). The model starts on `--tool`. A height between layers snaps up to the next layer, and the tool prints where each switch really landed:
+
+```
+sliced 1 model(s) -> santa.gcode  time 4m 41s, 1.49 g
+  switches to tool 2 at layer 14 (Z 2.85)
+```
+
+This uses OrcaSlicer's `--load-custom-gcodes` (a ToolChange per layer, the same as adding a filament change on the GUI's layer slider). The switch goes through the U1's normal tool-change sequence and prime tower, so it adds about 1½ minutes and 0.6 g for one change. Add `--set enable_prime_tower=0` to skip the tower; that's untested on the U1.

@@ -34,9 +34,13 @@ print3d print u1 a.stl b.stl --name job --tool 2          # slice + upload only
 print3d print u1 a.stl b.stl --name job --tool 2 --start  # slice + upload + print
 print3d send  u1 plate.gcode --start                      # existing G-code
 print3d slice u1 a.stl --set sparse_infill_density=30% --set wall_loops=3
+print3d print u1 cap.stl --tool 3 --change-at 2.85:2   # start red (tool 3), white from Z 2.85
 ```
 
 - All models go on one plate, auto-arranged; they all print with the one `--tool`.
+- `--change-at Z:TOOL` (repeatable) switches toolhead at the layer printed at
+  height Z; designs that need it say which Z (e.g. holiday_gems/santa.py).
+  Check the "switches to tool N at layer L" lines it prints.
 - After slicing, sanity-check the G-code: `grep -nE '^T[0-9]' plate.gcode`
   should show only the chosen tool, and the time/grams line should be plausible.
 - `--start` refuses if the printer is busy.
