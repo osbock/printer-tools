@@ -29,6 +29,8 @@ import tempfile
 import urllib.parse
 import urllib.request
 
+from thumbnails import add_thumbnails
+
 HERE = os.path.dirname(os.path.realpath(__file__))  # follows the ~/.local/bin symlink
 PROFILES = os.path.join(HERE, "profiles")
 ORCA = os.environ.get("ORCA", "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer")
@@ -321,6 +323,7 @@ def slice_models(profile, models, out_path, overrides=(), tool=1, changes=()):
         if len(produced) > 1:
             print(f"note: {len(produced)} plates; keeping plate_1 only")
         os.replace(os.path.join(td, sorted(produced)[0]), out_path)
+    added = add_thumbnails(out_path)   # the CLI can't render its own previews
     info = {}
     with open(out_path, errors="replace") as f:
         for line in f:
@@ -330,6 +333,8 @@ def slice_models(profile, models, out_path, overrides=(), tool=1, changes=()):
     print(f"sliced {len(models)} model(s) -> {out_path}  "
           f"time {info.get('estimated printing time (normal mode)', '?')}, "
           f"{info.get('total filament used [g]', '?')} g")
+    if added:
+        print("  preview thumbnails: " + ", ".join(f"{w}x{h}" for w, h in added))
     if changes:
         landed = report_changes(out_path)
         for layer, z, t in landed:
