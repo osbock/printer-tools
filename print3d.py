@@ -1,0 +1,394 @@
+#!/usr/bin/env python3
+"""Slice STLs with OrcaSlicer's CLI and send them to a Klipper printer (Moonraker).
+
+Profiles are full, flattened copies of the settings OrcaSlicer used for a real
+print, taken from the CONFIG_BLOCK at the end of a G-code file.  That way the
+CLI slices exactly like the GUI did, with no dependency on Orca's packed system
+presets.
+
+    ./print3d.py import u1 --from-printer Firu_PLA_12.5g_54m12s.gcode
+    ./print3d.py import u1 --from-file some_orca_output.gcode
+    ./print3d.py status u1
+    ./print3d.py slice u1 a.stl b.stl -o plate.gcode        # arrange + slice
+    ./print3d.py send  u1 plate.gcode                       # upload only
+    ./print3d.py send  u1 plate.gcode --start               # upload and print
+    ./print3d.py print u1 a.stl b.stl --name snowflakes     # slice + upload
+    ./print3d.py print u1 a.stl b.stl --name snowflakes --start
+
+Each profile lives in profiles/<name>/: machine.json, process.json,
+filament.json and printer.json ({"host": "...", "port": 7125}).
+Only the Python standard library is used; curl does the upload.
+"""
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+import urllib.request
+
+HERE = os.path.dirname(os.path.realpath(__file__))  # follows the ~/.local/bin symlink
+PROFILES = os.path.join(HERE, "profiles")
+ORCA = os.environ.get("ORCA", "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer")
+
+# keys that belong to the printer (machine) preset; everything else that is not
+# a filament key goes to the process preset.
+MACHINE_KEYS = {
+    "auxiliary_fan", "bed_custom_model", "bed_custom_texture", "bed_exclude_area",
+    "bed_mesh_max", "bed_mesh_min", "bed_mesh_probe_distance", "bbl_use_printhost",
+    "before_layer_change_gcode", "best_object_pos", "change_extrusion_role_gcode",
+    "change_filament_gcode", "cooling_tube_length", "cooling_tube_retraction",
+    "default_bed_type", "default_filament_profile", "default_print_profile",
+    "deretraction_speed", "disable_m73", "emit_machine_limits_to_gcode",
+    "enable_filament_ramming", "enable_long_retraction_when_cut",
+    "extra_loading_move", "extruder_clearance_height_to_lid",
+    "extruder_clearance_height_to_rod", "extruder_clearance_radius",
+    "extruder_colour", "extruder_offset", "extruder_type", "fan_kickstart",
+    "fan_speedup_overhangs", "fan_speedup_time", "gcode_flavor",
+    "head_wrap_detect_zone", "high_current_on_filament_swap", "host_type",
+    "layer_change_gcode", "long_retractions_when_cut", "manual_filament_change",
+    "max_layer_height", "min_layer_height", "nozzle_diameter", "nozzle_height",
+    "nozzle_hrc", "nozzle_type", "nozzle_volume", "parking_pos_retraction",
+    "pellet_modded_printer", "preferred_orientation", "print_host",
+    "printhost_authorization_type", "purge_in_prime_tower", "retract_before_wipe",
+    "retract_length_toolchange", "retract_lift_above", "retract_lift_below",
+    "retract_lift_enforce", "retract_restart_extra", "retract_restart_extra_toolchange",
+    "retract_when_changing_layer", "retraction_distances_when_cut",
+    "retraction_length", "retraction_minimum_travel", "retraction_speed",
+    "scan_first_layer", "silent_mode", "single_extruder_multi_material",
+    "support_air_filtration", "support_chamber_temp_control",
+    "support_multi_bed_types", "template_custom_gcode", "thumbnails",
+    "thumbnails_format", "time_cost", "time_lapse_gcode", "travel_slope",
+    "upward_compatible_machine", "use_firmware_retraction",
+    "use_relative_e_distances", "wipe", "wipe_distance", "z_hop", "z_hop_types",
+    "z_offset", "wrapping_detection_gcode", "wrapping_detection_layers",
+    "wrapping_exclude_area", "enable_wrapping_detection",
+}
+MACHINE_PREFIXES = ("machine_", "printer_", "printable_", "extruder_", "retract_",
+                    "bed_", "printhost_")
+# process keys that happen to look like machine keys
+PROCESS_EXCEPTIONS = {"bed_temperature_formula"}
+FILAMENT_KEYS = {
+    "activate_air_filtration", "activate_air_filtration_during_print",
+    "activate_air_filtration_on_completion", "activate_chamber_temp_control",
+    "additional_cooling_fan_speed", "adaptive_pressure_advance",
+    "adaptive_pressure_advance_bridges", "adaptive_pressure_advance_model",
+    "adaptive_pressure_advance_overhangs", "chamber_temperature",
+    "close_fan_the_first_x_layers", "complete_print_exhaust_fan_speed",
+    "cool_plate_temp", "cool_plate_temp_initial_layer", "default_filament_colour",
+    "during_print_exhaust_fan_speed", "enable_overhang_bridge_fan",
+    "enable_pressure_advance", "eng_plate_temp", "eng_plate_temp_initial_layer",
+    "fan_cooling_layer_time", "fan_max_speed", "fan_min_speed",
+    "full_fan_speed_layer", "hot_plate_temp", "hot_plate_temp_initial_layer",
+    "idle_temperature", "internal_bridge_fan_speed", "ironing_fan_speed",
+    "nozzle_temperature", "nozzle_temperature_initial_layer",
+    "nozzle_temperature_range_high", "nozzle_temperature_range_low",
+    "overhang_fan_speed", "overhang_fan_threshold", "pressure_advance",
+    "reduce_fan_stop_start_freq", "required_nozzle_HRC", "slow_down_for_layer_cooling",
+    "slow_down_layer_time", "slow_down_min_speed", "supertack_plate_temp",
+    "supertack_plate_temp_initial_layer", "temperature_vitrification",
+    "textured_cool_plate_temp", "textured_cool_plate_temp_initial_layer",
+    "textured_plate_temp", "textured_plate_temp_initial_layer", "compatible_prints",
+    "compatible_prints_condition", "dont_slow_down_outer_wall",
+}
+
+# ---- profile import --------------------------------------------------------
+def config_block(text):
+    m = re.search(r"; CONFIG_BLOCK_START\n(.*?); CONFIG_BLOCK_END", text, re.S)
+    if not m:
+        sys.exit("no CONFIG_BLOCK in that G-code (was it sliced by OrcaSlicer?)")
+    cfg = {}
+    for line in m[1].splitlines():
+        mm = re.match(r"^; (\S+) = ?(.*)$", line)
+        if mm:
+            cfg[mm[1]] = mm[2]
+    return cfg
+
+
+def split_values(v):
+    if v.startswith('"'):
+        return [s.replace("\\n", "\n").replace('\\"', '"')
+                for s in re.findall(r'"((?:[^"\\]|\\.)*)"', v)]
+    if re.fullmatch(r";+", v) or ";" in v and "," not in v:
+        return v.split(";")
+    return v.split(",")
+
+
+def preset_of(k):
+    if k in FILAMENT_KEYS or k.startswith("filament_"):
+        return "filament"
+    if k in PROCESS_EXCEPTIONS:
+        return "process"
+    if k in MACHINE_KEYS or k.startswith(MACHINE_PREFIXES):
+        return "machine"
+    return "process"
+
+
+# Which settings OrcaSlicer stores as lists.  Taken from `OrcaSlicer
+# --export-settings` (2.5.2); a key it doesn't know falls back to the quoting
+# rule (lists of strings are quoted in G-code, plain strings are not).
+with open(os.path.join(HERE, "orca_vector_keys.json")) as _f:
+    VECTOR_KEYS = set(json.load(_f))
+
+
+def is_vector(k, v):
+    if k in VECTOR_KEYS:
+        return True
+    return v.startswith('"') or bool(re.fullmatch(r";+", v))
+
+
+def load_gcode_text(path):
+    with open(path, "r", errors="replace") as f:
+        return f.read()
+
+
+def fetch_config_from_printer(host, port, filename):
+    base = f"http://{host}:{port}"
+    q = urllib.parse.quote(filename)
+    meta = json.load(urllib.request.urlopen(f"{base}/server/files/metadata?filename={q}", timeout=10))
+    size = meta["result"]["size"]
+    start = max(0, meta["result"].get("gcode_end_byte", size - 200_000) - 100_000)
+    req = urllib.request.Request(f"{base}/server/files/gcodes/{q}",
+                                 headers={"Range": f"bytes={start}-"})
+    return urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace")
+
+
+def cmd_import(a):
+    pdir = os.path.join(PROFILES, a.profile)
+    os.makedirs(pdir, exist_ok=True)
+    pfile = os.path.join(pdir, "printer.json")
+    printer = json.load(open(pfile)) if os.path.exists(pfile) else {}
+    if a.host:
+        printer["host"] = a.host
+    printer.setdefault("port", 7125)
+
+    if a.from_printer:
+        if "host" not in printer:
+            sys.exit("give --host the first time")
+        text = fetch_config_from_printer(printer["host"], printer["port"], a.from_printer)
+    else:
+        text = load_gcode_text(a.from_file)
+    cfg = config_block(text)
+
+    out = {"machine": {}, "process": {}, "filament": {}}
+    for k, v in cfg.items():
+        if k in ("printhost_apikey", "printhost_password", "printhost_user"):
+            continue  # never store credentials
+        t = preset_of(k)
+        if is_vector(k, v):
+            vals = split_values(v)
+            if t == "filament":
+                vals = vals[:1]          # one filament; the CLI expands it
+            out[t][k] = vals
+        else:
+            out[t][k] = v.replace("\\n", "\n")
+    names = dict(machine=cfg.get("printer_settings_id", a.profile),
+                 process=cfg.get("print_settings_id", a.profile),
+                 filament=split_values(cfg.get("filament_settings_id", '"filament"'))[0])
+    for t, d in out.items():
+        d.pop("inherits", None)
+        d.update({"type": t, "name": names[t], "from": "User"})
+        with open(os.path.join(pdir, f"{t}.json"), "w") as f:
+            json.dump(d, f, indent=1, sort_keys=True)
+    with open(pfile, "w") as f:
+        json.dump(printer, f, indent=1)
+    print(f"profile {a.profile}: printer '{names['machine']}', process "
+          f"'{names['process']}', filament '{names['filament']}' "
+          f"({sum(len(d) for d in out.values())} settings)")
+
+
+# ---- slicing ---------------------------------------------------------------
+def profile_paths(name):
+    pdir = os.path.join(PROFILES, name)
+    if not os.path.isdir(pdir):
+        sys.exit(f"no profile '{name}' (run: print3d import {name} ...)")
+    return {t: os.path.join(pdir, f"{t}.json") for t in ("machine", "process", "filament")}
+
+
+def overridden_process(proc_path, overrides):
+    """Write a temp copy of the process preset with key=value overrides."""
+    if not overrides:
+        return proc_path
+    d = json.load(open(proc_path))
+    for kv in overrides:
+        k, _, v = kv.partition("=")
+        d[k] = v
+    fd, tmp = tempfile.mkstemp(suffix=".json")
+    with os.fdopen(fd, "w") as f:
+        json.dump(d, f)
+    return tmp
+
+
+def loaded_colours(profile):
+    """Colours loaded in each toolhead, from the U1's print_task_config."""
+    try:
+        base = printer_cfg(profile)
+        r = json.load(urllib.request.urlopen(
+            f"{base}/printer/objects/query?print_task_config", timeout=5))
+        return ["#" + c[:6] for c in
+                r["result"]["status"]["print_task_config"]["filament_color_rgba"]]
+    except Exception:
+        return []
+
+
+def filament_slots(profile, fil_path, tool, td):
+    """One filament preset per toolhead 1..tool, coloured like what's loaded."""
+    colours = loaded_colours(profile)
+    base = json.load(open(fil_path))
+    paths = []
+    for i in range(tool):
+        d = dict(base)
+        if i < len(colours):
+            d["filament_colour"] = [colours[i]]
+        path = os.path.join(td, f"filament_{i + 1}.json")
+        with open(path, "w") as f:
+            json.dump(d, f)
+        paths.append(path)
+    return paths
+
+
+def slice_models(profile, models, out_path, overrides=(), tool=1):
+    """tool is the printer's 1-based toolhead number (tool 2 = T1)."""
+    p = profile_paths(profile)
+    proc = overridden_process(p["process"], overrides)
+    with tempfile.TemporaryDirectory() as td:
+        # one filament slot per toolhead up to the chosen one; every model is
+        # assigned to the chosen slot, so only that tool is used.
+        fils = ";".join(filament_slots(profile, p["filament"], tool, td))
+        cmd = [ORCA, "--load-settings", f"{p['machine']};{proc}",
+               "--load-filaments", fils,
+               "--load-filament-ids", ",".join([str(tool)] * len(models)),
+               "--arrange", "1", "--orient", "0", "--slice", "0",
+               "--outputdir", td] + [os.path.abspath(m) for m in models]
+        # cwd=td: the CLI drops a 00000.log in its working directory
+        r = subprocess.run(cmd, capture_output=True, text=True, cwd=td)
+        produced = [f for f in os.listdir(td) if f.endswith(".gcode")]
+        if r.returncode != 0 or not produced:
+            msg = "\n".join(l for l in (r.stdout + r.stderr).splitlines()
+                            if l.strip() and "[trace]" not in l and "sentry" not in l.lower())
+            sys.exit(f"OrcaSlicer failed (exit {r.returncode}):\n{msg[-2000:]}")
+        if len(produced) > 1:
+            print(f"note: {len(produced)} plates; keeping plate_1 only")
+        os.replace(os.path.join(td, sorted(produced)[0]), out_path)
+    info = {}
+    with open(out_path, errors="replace") as f:
+        for line in f:
+            m = re.match(r"^; (estimated printing time \(normal mode\)|total filament used \[g\]) = (.*)", line)
+            if m:
+                info[m[1]] = m[2]
+    print(f"sliced {len(models)} model(s) -> {out_path}  "
+          f"time {info.get('estimated printing time (normal mode)', '?')}, "
+          f"{info.get('total filament used [g]', '?')} g")
+    return out_path
+
+
+def cmd_slice(a):
+    out = a.output or os.path.join(os.getcwd(), (a.name or "plate") + ".gcode")
+    slice_models(a.profile, a.models, out, a.set, a.tool)
+
+
+# ---- printer ---------------------------------------------------------------
+def printer_cfg(profile):
+    pfile = os.path.join(PROFILES, profile, "printer.json")
+    if not os.path.exists(pfile):
+        sys.exit(f"no printer.json for profile '{profile}'")
+    c = json.load(open(pfile))
+    return f"http://{c['host']}:{c.get('port', 7125)}"
+
+
+def get_state(base):
+    q = "print_stats&webhooks&heater_bed&extruder&extruder1&extruder2&extruder3"
+    r = json.load(urllib.request.urlopen(f"{base}/printer/objects/query?{q}", timeout=10))
+    return r["result"]["status"]
+
+
+def cmd_status(a):
+    s = get_state(printer_cfg(a.profile))
+    ps = s["print_stats"]
+    print(f"klipper: {s['webhooks']['state']} ({s['webhooks'].get('state_message', '')})")
+    print(f"job: {ps['state']}  {ps.get('filename', '')}")
+    tools = [k for k in ("extruder", "extruder1", "extruder2", "extruder3") if k in s]
+    temps = "  ".join(f"tool {i + 1} {s[k]['temperature']:.0f}/{s[k]['target']:.0f}C"
+                      for i, k in enumerate(tools))
+    print(f"{temps}  bed {s['heater_bed']['temperature']:.0f}/{s['heater_bed']['target']:.0f}C")
+
+
+def send(profile, gcode, start):
+    base = printer_cfg(profile)
+    if start:
+        st = get_state(base)
+        if st["webhooks"]["state"] != "ready":
+            sys.exit(f"printer not ready: {st['webhooks']['state']}")
+        if st["print_stats"]["state"] in ("printing", "paused"):
+            sys.exit(f"printer is busy ({st['print_stats']['state']}: "
+                     f"{st['print_stats']['filename']}); uploaded nothing")
+    cmd = ["curl", "-sS", "--fail-with-body", "-m", "300",
+           "-F", f"file=@{os.path.abspath(gcode)}", "-F", "root=gcodes",
+           "-F", f"print={'true' if start else 'false'}",
+           f"{base}/server/files/upload"]
+    r = subprocess.run(cmd, capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"upload failed: {r.stdout}{r.stderr}")
+    res = json.loads(r.stdout)
+    path = res.get("item", {}).get("path", os.path.basename(gcode))
+    print(f"uploaded {path}" + ("  -> print started" if res.get("print_started") else ""))
+
+
+def cmd_send(a):
+    send(a.profile, a.gcode, a.start)
+
+
+def cmd_print(a):
+    name = a.name or os.path.splitext(os.path.basename(a.models[0]))[0]
+    out = os.path.join(tempfile.gettempdir(), f"{name}.gcode")
+    slice_models(a.profile, a.models, out, a.set, a.tool)
+    send(a.profile, out, a.start)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__,
+                                 formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    s = sub.add_parser("import", help="make a profile from an Orca-sliced G-code")
+    s.add_argument("profile")
+    g = s.add_mutually_exclusive_group(required=True)
+    g.add_argument("--from-file")
+    g.add_argument("--from-printer", metavar="GCODE_NAME")
+    s.add_argument("--host", help="printer address (stored in printer.json)")
+    s.set_defaults(fn=cmd_import)
+
+    s = sub.add_parser("status", help="show printer state")
+    s.add_argument("profile")
+    s.set_defaults(fn=cmd_status)
+
+    for nm, fn, hlp in (("slice", cmd_slice, "slice models to a G-code file"),
+                        ("print", cmd_print, "slice and upload (add --start to print)")):
+        s = sub.add_parser(nm, help=hlp)
+        s.add_argument("profile")
+        s.add_argument("models", nargs="+")
+        s.add_argument("--name", help="job / file name (no extension)")
+        s.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
+                       help="override a process setting, e.g. --set sparse_infill_density=20%%")
+        s.add_argument("--tool", type=int, default=1,
+                       help="toolhead to print with, numbered from 1 like the printer (default 1 = T0)")
+        if nm == "slice":
+            s.add_argument("-o", "--output")
+        else:
+            s.add_argument("--start", action="store_true", help="start printing after upload")
+        s.set_defaults(fn=fn)
+
+    s = sub.add_parser("send", help="upload a G-code (add --start to print)")
+    s.add_argument("profile")
+    s.add_argument("gcode")
+    s.add_argument("--start", action="store_true")
+    s.set_defaults(fn=cmd_send)
+
+    a = ap.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()
