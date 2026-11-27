@@ -299,16 +299,66 @@ def printer_cfg(profile):
 
 
 def get_state(base):
-    q = "print_stats&webhooks&heater_bed&extruder&extruder1&extruder2&extruder3"
+    q = ("print_stats&webhooks&heater_bed&virtual_sdcard"
+         "&extruder&extruder1&extruder2&extruder3")
     r = json.load(urllib.request.urlopen(f"{base}/printer/objects/query?{q}", timeout=10))
     return r["result"]["status"]
 
 
+def fmt_dur(sec):
+    sec = int(round(sec))
+    h, m = divmod(sec // 60, 60)
+    return f"{h}h{m:02d}m" if h else f"{m}m{sec % 60:02d}s"
+
+
+def job_progress(base, s):
+    """One line: percent, layer, elapsed, remaining and finish time.
+
+    Remaining time uses the slicer's estimate minus time spent printing (it
+    tracks well on the U1), falling back to extrapolating file progress.
+    Heat-up/levelling before the first layer isn't in either.
+    """
+    import datetime
+    ps = s["print_stats"]
+    done = ps["print_duration"]
+    pct = s.get("virtual_sdcard", {}).get("progress", 0.0)
+    info = ps.get("info") or {}
+    layer = (f"layer {info.get('current_layer')}/{info.get('total_layer')}"
+             if info.get("total_layer") else "")
+    if ps["state"] == "complete":
+        return (f"finished: printed {fmt_dur(done)}, "
+                f"{fmt_dur(ps['total_duration'])} including warm-up")
+    est = None
+    try:
+        q = urllib.parse.quote(ps["filename"])
+        meta = json.load(urllib.request.urlopen(
+            f"{base}/server/files/metadata?filename={q}", timeout=5))["result"]
+        est = meta.get("estimated_time")
+    except Exception:
+        pass
+    if est and done < est:
+        left = est - done
+    elif pct > 0.02:
+        left = done / pct - done
+    else:
+        left = None
+    line = f"{pct * 100:.0f}%  {layer}  printing {fmt_dur(done)}"
+    if done == 0:
+        line += " (still warming up / levelling)"
+    if left is not None:
+        eta = datetime.datetime.now() + datetime.timedelta(seconds=left)
+        line += f"  ~{fmt_dur(left)} left, done ~{eta:%H:%M}"
+    return line
+
+
 def cmd_status(a):
-    s = get_state(printer_cfg(a.profile))
+    base = printer_cfg(a.profile)
+    s = get_state(base)
     ps = s["print_stats"]
     print(f"klipper: {s['webhooks']['state']} ({s['webhooks'].get('state_message', '')})")
     print(f"job: {ps['state']}  {ps.get('filename', '')}")
+    if ps["state"] in ("printing", "paused", "complete"):
+        print(job_progress(base, s))
     tools = [k for k in ("extruder", "extruder1", "extruder2", "extruder3") if k in s]
     temps = "  ".join(f"tool {i + 1} {s[k]['temperature']:.0f}/{s[k]['target']:.0f}C"
                       for i, k in enumerate(tools))

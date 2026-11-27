@@ -12,7 +12,7 @@ printer's Moonraker API at the address in `profiles/u1/printer.json`.
 
 ## Before printing
 
-1. `print3d status u1` — the printer must be `ready` and the job not
+1. `print3d status u1` (also shows progress and time left during a print) — the printer must be `ready` and the job not
    `printing`/`paused`.
 2. Find which toolhead has the colour the user wants:
 

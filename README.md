@@ -3,7 +3,7 @@
 Local 3D-printing tools. `print3d.py` slices STLs with the OrcaSlicer CLI and sends the G-code to a Klipper printer through Moonraker. It is set up for the Snapmaker U1 (profile `u1`, Moonraker at 192.168.1.50:7125).
 
 ```bash
-./print3d.py status u1                                   # is it idle? temps
+./print3d.py status u1                                   # idle? temps, progress, time left
 ./print3d.py slice u1 a.stl b.stl -o plate.gcode         # arrange on one plate, slice
 ./print3d.py print u1 a.stl b.stl --name snowflakes      # slice + upload, don't start
 ./print3d.py print u1 a.stl b.stl --name snowflakes --start   # slice + upload + print
