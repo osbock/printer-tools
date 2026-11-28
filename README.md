@@ -1,112 +1,108 @@
 # printer-tools
 
-Local 3D-printing tools. `print3d.py` slices STLs and sends the G-code to a printer. Two printers are set up:
+`print3d` slices STL files from the command line and sends them to your 3D printer, so you (or Claude Code) can go from a model to a running print in one command:
 
-| Profile | Printer | Slicer | Sends through |
+```bash
+print3d print mk4 star.stl snowflake.stl --name ornaments --start
+```
+
+It drives the slicer you already use, with your own settings:
+
+| Printer kind | Slicer | Sent through | Tested on |
 |---|---|---|---|
-| `u1` | Snapmaker U1 (4 toolheads) | OrcaSlicer CLI | Moonraker |
-| `markey` | Prusa MK3.9S | PrusaSlicer CLI | PrusaLink |
+| Klipper with Moonraker | OrcaSlicer | Moonraker's API | Snapmaker U1 (4 toolheads) |
+| Prusa with networking | PrusaSlicer | PrusaLink's API | Prusa MK3.9S |
 
-The commands are the same for both; see [Prusa (PrusaSlicer + PrusaLink)](#prusa-prusaslicer--prusalink) for what differs.
+Other Klipper printers (Voron, Sovol, Creality with Klipper…) and other networked Prusas (MK4/MK4S, Core One, MINI+) should work but are untested. Bambu and OctoPrint aren't supported yet (see `TODO.md`). Developed on macOS; on Linux, point it at your slicers with `ORCA=...` / `PRUSASLICER=...`. Windows is untested.
 
-## Your printers' addresses and keys (kept outside the repo)
-
-The repo holds only shareable slicer settings. Where each printer is on your network, and any API key, live in `~/.config/print3d/` (or the folder in `PRINT3D_CONFIG`):
+## Quick start
 
 ```bash
-./print3d.py set-host u1 192.168.1.50            # Moonraker; --port if not 7125
-./print3d.py set-host markey prusa.local         # PrusaLink
+git clone git@github.com:osbock/printer-tools.git ~/printer-tools
+~/printer-tools/install.sh
 ```
 
-That writes `~/.config/print3d/printers.json`:
+The install script checks for Python 3, Pillow (optional, for previews), curl and the slicers, links `print3d` into `~/.local/bin`, and, if you use Claude Code, links the skill into `~/.claude/skills` so Claude knows how to use it. You only need the slicer for the printers you have.
 
-```json
-{"u1": {"host": "192.168.1.50", "port": 7125}, "markey": {"host": "prusa.local"}}
-```
+Then add each printer you own, under a short name of your choosing.
 
-A PrusaLink API key goes in `~/.config/print3d/<profile>.key` (one line), or in `PRINT3D_<PROFILE>_API_KEY`. Slicing works without any of this; `status` and `send` say what's missing.
-
-To use these tools with your own printers, clone the repo, make a profile for each printer (below), and set its address.
+**Klipper/Moonraker printer (OrcaSlicer).** In OrcaSlicer, slice anything for that printer with the settings you want as defaults (printer, process, filament), and export the G-code. Then:
 
 ```bash
-./print3d.py status u1                                   # idle? temps, progress, time left
-./print3d.py slice u1 a.stl b.stl -o plate.gcode         # arrange on one plate, slice
-./print3d.py print u1 a.stl b.stl --name snowflakes      # slice + upload, don't start
-./print3d.py print u1 a.stl b.stl --name snowflakes --start   # slice + upload + print
-./print3d.py print u1 a.stl --tool 2 --start               # print with toolhead 2 (T1)
-./print3d.py print u1 cap.stl --tool 3 --change-at 2.85:2 --start   # red, white from Z 2.85
-./print3d.py send  u1 plate.gcode --start                # upload an existing G-code
-./print3d.py slice u1 a.stl --set sparse_infill_density=30% --set wall_loops=3
+print3d add-klipper u1 --from-file ~/Downloads/anything.gcode --host 192.168.1.50
 ```
 
-## Install (global command + Claude skill)
+The OrcaSlicer CLI can't read Orca's packed system presets, so the profile is a full copy of the settings that G-code was sliced with (every Orca G-code ends with them). Run it again with another file to change your defaults; `--from-printer FILE.gcode` reads a file already on the printer instead. For a Snapmaker U1, `--example snapmaker-u1` copies a ready-made profile (0.20 mm Standard, Bambu PLA Basic at 220 °C).
+
+**Prusa with PrusaLink (PrusaSlicer).**
 
 ```bash
-ln -s ~/github/printer-tools/print3d.py ~/.local/bin/print3d
-ln -s ~/github/printer-tools/.claude/skills/print3d ~/.claude/skills/print3d
+print3d add-prusa mk4 --host prusa.local
 ```
 
-After that, `print3d status u1` works from any folder, and every Claude Code session knows how to use it (the skill is in `.claude/skills/print3d/SKILL.md`). The script finds its profiles next to its real location, so the symlink is enough. Examples below use `./print3d.py`; `print3d` is the same thing.
+It uses the printer, print and filament presets currently selected in PrusaSlicer (or name others with `--printer`, `--print`, `--filament`), checks PrusaSlicer offers them together, and reads the bed size. Then put the printer's PrusaLink API key (on the printer under Settings > Network > PrusaLink) in the file it names: `~/.config/print3d/profiles/mk4/api.key`, one line.
 
-Models live elsewhere (e.g. `~/github/3DModels`); point the command at their STL files.
-
-`--start` refuses to upload if the printer is printing or paused. Only the Python standard library is needed, plus `curl` and `/Applications/OrcaSlicer.app` (override with `ORCA=...`).
-
-## Profiles
-
-The OrcaSlicer CLI can't read Orca's packed system presets, so each profile is a full copy of the settings Orca used for a real print. Every G-code Orca writes ends with a `CONFIG_BLOCK` holding every setting. `import` turns that into `profiles/<name>/{machine,process,filament}.json`:
+Check it worked:
 
 ```bash
-./print3d.py import u1 --from-printer "Some_print.gcode" --host 192.168.1.50
-./print3d.py import u1 --from-file ~/Downloads/some_print.gcode
+print3d list
+print3d status mk4
 ```
 
-To change the default settings (layer height, filament, temps), slice anything in the OrcaSlicer GUI with the settings you want, send it to the printer, and re-import from that file. Credentials (`printhost_apikey` etc.) are never stored.
-
-`u1` was imported from a GUI print: OrcaSlicer 2.5.2, "Snapmaker U1" printer, "0.20 Standard @Snapmaker U1 (0.4 nozzle)" process, "Bambu PLA Basic" filament (220 °C, bed 55 °C). A CLI slice reproduces that file's settings exactly, including the start and end G-code. Prime tower is turned off automatically for single-colour plates.
-
-`orca_vector_keys.json` lists which settings OrcaSlicer stores as lists (from `OrcaSlicer --export-settings`). Regenerate it if a future Orca version complains about a setting's format.
-
-## Colour change by layer
-
-`--change-at Z:TOOL` switches toolhead at the layer printed at height Z (repeatable, e.g. `--change-at 2.85:2 --change-at 4.05:4`). The model starts on `--tool`. A height between layers snaps up to the next layer, and the tool prints where each switch really landed:
-
-```
-sliced 1 model(s) -> santa.gcode  time 4m 41s, 1.49 g
-  switches to tool 2 at layer 14 (Z 2.85)
-```
-
-This uses OrcaSlicer's `--load-custom-gcodes` (a ToolChange per layer, the same as adding a filament change on the GUI's layer slider). The switch goes through the U1's normal tool-change sequence and prime tower, so it adds about 1½ minutes and 0.6 g for one change. Add `--no-tower` to skip it: the Santa cap goes from 4m41s and 1.49 g to 3m09s and 0.88 g. The U1 still heats the new nozzle and runs its own purge macro (`SM_PRINT_PREEXTRUDE_FILAMENT`) at the switch; you lose only the wipe across the tower, so watch for a string or thin first line of the new colour. Not yet test-printed.
-
-## Preview thumbnails
-
-The OrcaSlicer CLI can't render its 3D view, so its G-code has no preview images. `print3d` adds them itself (`thumbnails.py`): a top view of the toolpaths inside the printed objects, coloured by each toolhead's filament (colour changes show) and shaded by height. It writes the sizes the profile asks for (`thumbnails = 48x48/PNG, 300x300/PNG` on the U1), in the same `THUMBNAIL_BLOCK` format and place as the GUI, so Moonraker and the printer screen pick them up. It needs Pillow; without it slicing still works, just without previews.
-
-## Prusa (PrusaSlicer + PrusaLink)
-
-`profiles/markey/printer.json` has no copied settings. It names presets from your PrusaSlicer settings folder (`~/Library/Application Support/PrusaSlicer`), so the CLI slices with exactly what the GUI has, user presets included:
-
-```json
-{"type": "prusalink", "slicer": "prusaslicer",
- "printer_profile": "Original Prusa MK3.9S 0.4 nozzle",
- "print_profile": "0.20mm SPEED @MK4S 0.4",
- "filament_profile": "Prusament PLA Blend @MK4S",
- "bed": [250, 210]}
-```
-
-Edit the preset names to change the defaults. For one job, `--filament "Generic PLA Silk @MK4S"` picks another filament preset, and `--set key=value` becomes a PrusaSlicer CLI option (`--set fill_density=30%` → `--fill-density 30%`; PrusaSlicer's setting names, not Orca's). PrusaSlicer is found in `/Applications/Original Prusa Drivers/` or `/Applications/`; override with `PRUSASLICER=...`.
+## Everyday use
 
 ```bash
-./print3d.py status markey
-./print3d.py slice markey a.stl b.stl -o plate.gcode
-./print3d.py print markey menorah.stl --change-at 2.8 --start   # M600 filament change at Z 2.8
-./print3d.py print markey star.stl --filament "Generic PLA Silk @MK4S" --start
+print3d status u1                                  # ready? temperatures, progress, time left
+print3d slice u1 a.stl b.stl -o plate.gcode        # lay out on one plate and slice
+print3d print u1 a.stl b.stl --name job            # slice and upload, don't start
+print3d print u1 a.stl b.stl --name job --start    # slice, upload and print
+print3d send  u1 plate.gcode --start               # upload an existing G-code
+print3d slice u1 a.stl --set sparse_infill_density=30%   # override a setting for this job
 ```
 
-What differs from the U1:
+Repeat a file to print copies. Slicing reports time and filament, and adds preview thumbnails. `--start` refuses if the printer is printing, paused or busy; make sure the plate is clear.
 
-- **Layout.** PrusaSlicer 2.9.6's CLI crashes on `--merge` and doesn't arrange. `prusa.py` lays the parts out itself (rows by bounding box, 4 mm apart, 8 mm clear of the bed edge, centred) and hands PrusaSlicer one 3MF. Fine for flat parts; less tight than Orca's arrange.
-- **Colour change.** One toolhead, so `--change-at Z` (no `:TOOL`) inserts an `M600` filament change at the start of the layer printed at Z. The printer stops and asks for the new filament. The height must be a layer's exact Z (layers are 0.2 mm from 0.2 on the default profile); otherwise it names the nearest.
-- **G-code.** Plain text `.gcode` (`--binary-gcode=0`), which Prusa firmware prints as well as `.bgcode`.
-- **Previews.** Added like on the U1, in Prusa's format: `16x16`, `313x173` and `480x240` as QOI, `380x285` as PNG (the sizes the printer profile asks for).
-- **Sending.** PrusaLink's API (`/api/v1/status`, `/api/v1/job`, `PUT /api/v1/files/<storage>/<name>` to upload, then `POST` on the file to start it; the MK3.9S answers 500 to an upload over an existing file, so a file of the same name is deleted first, unless it is the one printing). It needs the printer's API key, kept outside the repo: put it in `~/.config/print3d/markey.key` (one line), or set `PRINT3D_MARKEY_API_KEY`; the address comes from `print3d set-host markey <address>`. The key is on the printer under Settings > Network > PrusaLink. `--start` refuses if the printer is printing, paused, busy or needs attention.
+### Multi-tool printers (OrcaSlicer)
+
+```bash
+print3d print u1 a.stl --tool 2 --start                          # print with toolhead 2 (T1)
+print3d print u1 cap.stl --tool 3 --change-at 2.85:2 --start     # switch to tool 2 at Z 2.85
+print3d print u1 cap.stl --tool 3 --change-at 2.85:2 --no-tower --start
+```
+
+Tools are numbered from 1 as on the printer. `--change-at Z:TOOL` (repeatable) switches toolhead at the layer printed at height Z, the same as a filament change on the GUI's layer slider; a height between layers snaps to the next layer, and it prints where each switch landed. The switch uses the printer's tool-change sequence and a prime tower; `--no-tower` skips the tower (faster, less filament, but no wipe before the new colour's first layer).
+
+On a Snapmaker U1, `status` also lists what each toolhead has loaded (`tool 2: PLA SnapSpeed #E2DEDB`), and the slice colours each filament slot to match, so previews show real colours. On the U1 a tool change adds about 1½ minutes and 0.6 g with the tower; without it the U1 still heats and purges the new nozzle with its own macro.
+
+### Single-tool printers (PrusaSlicer)
+
+```bash
+print3d print mk4 menorah.stl --change-at 2.8 --start             # M600 filament change at Z 2.8
+print3d print mk4 star.stl --filament "Generic PLA Silk @MK4S" --start
+print3d slice mk4 a.stl --set fill_density=30%
+```
+
+`--change-at Z` inserts an `M600` at the start of the layer printed at Z; the printer stops and asks for the new filament. Z must be a layer's exact height (it names the nearest otherwise). `--filament` picks another PrusaSlicer filament preset for one job, and `--set key=value` passes a PrusaSlicer option (`--fill-density 30%`).
+
+## Where things live
+
+Everything about your printers is in `~/.config/print3d/profiles/<name>/` (or under `$PRINT3D_CONFIG`), never in this repo:
+
+| File | What |
+|---|---|
+| `printer.json` | kind, slicer, address (`host`, `port`); for Prusas, the preset names and bed size |
+| `machine.json`, `process.json`, `filament.json` | Klipper/Orca profiles: the copied OrcaSlicer settings |
+| `api.key` | Prusa: the PrusaLink API key (or set `PRINT3D_<NAME>_API_KEY`) |
+
+`print3d set-host <name> <address>` changes an address. Edit `printer.json` to change a Prusa's default presets, or re-run `add-prusa`. Credentials found in an Orca G-code (`printhost_apikey` etc.) are never copied.
+
+Slicers are found at `/Applications/OrcaSlicer.app` and `/Applications/Original Prusa Drivers/PrusaSlicer.app` or `/Applications/PrusaSlicer.app`; set `ORCA=` or `PRUSASLICER=` to the program if yours is elsewhere. PrusaSlicer's settings folder is the macOS default; give `add-prusa --datadir` otherwise.
+
+## How it works
+
+- **OrcaSlicer** (`print3d.py`): the CLI loads the copied settings, arranges the models and slices; per-layer tool changes go in through `--load-custom-gcodes`. `orca_vector_keys.json` lists which settings Orca stores as lists (from `OrcaSlicer --export-settings`, 2.5.2); regenerate it if a future Orca complains about a setting's format.
+- **PrusaSlicer** (`prusa.py`): the CLI slices with the named presets from your PrusaSlicer folder. PrusaSlicer 2.9's CLI crashes on `--merge` and doesn't arrange, so `print3d` lays the parts out itself (rows by bounding box, 4 mm apart, 8 mm from the edges, centred) and hands over one 3MF. Output is plain-text G-code, which Prusa firmware prints as well as `.bgcode`.
+- **Previews** (`thumbnails.py`): neither CLI renders thumbnails, so `print3d` draws a top view of the toolpaths, coloured by filament and shaded by height, in the sizes and format the printer profile asks for (PNG blocks for Orca/Klipper; QOI and PNG for Prusa).
+- **Sending**: Moonraker's file upload (with `print=true` to start). PrusaLink: `PUT /api/v1/files/<storage>/<name>` to upload, then `POST` on the file to start; a file of the same name is deleted first, since the MK3.9S refuses to overwrite.
+
+Only the Python standard library is needed, plus Pillow for previews and `curl` for Moonraker uploads.

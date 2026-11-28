@@ -1,32 +1,31 @@
 #!/usr/bin/env python3
-"""Slice STLs with OrcaSlicer's CLI and send them to a Klipper printer (Moonraker),
-or with PrusaSlicer's CLI to a Prusa (PrusaLink; see prusa.py).
+"""Slice STLs and print them: OrcaSlicer's CLI to a Klipper printer (Moonraker),
+or PrusaSlicer's CLI to a Prusa (PrusaLink; see prusa.py).
 
-Profiles are full, flattened copies of the settings OrcaSlicer used for a real
-print, taken from the CONFIG_BLOCK at the end of a G-code file.  That way the
-CLI slices exactly like the GUI did, with no dependency on Orca's packed system
-presets.
+Each printer is a profile in ~/.config/print3d/profiles/<name>/ (or under
+$PRINT3D_CONFIG), never in this repo:
 
-    ./print3d.py import u1 --from-printer Firu_PLA_12.5g_54m12s.gcode
-    ./print3d.py import u1 --from-file some_orca_output.gcode
-    ./print3d.py status u1
-    ./print3d.py slice u1 a.stl b.stl -o plate.gcode        # arrange + slice
-    ./print3d.py send  u1 plate.gcode                       # upload only
-    ./print3d.py send  u1 plate.gcode --start               # upload and print
-    ./print3d.py print u1 a.stl b.stl --name snowflakes     # slice + upload
-    ./print3d.py print u1 a.stl b.stl --name snowflakes --start
+    print3d add-klipper u1 --from-file sliced_in_orca.gcode --host 192.168.1.50
+    print3d add-klipper u1 --example snapmaker-u1 --host 192.168.1.50
+    print3d add-prusa mk4 --host prusa.local
+    print3d list
+    print3d status u1
+    print3d slice u1 a.stl b.stl -o plate.gcode         # arrange + slice
+    print3d print u1 a.stl b.stl --name job --start     # slice, upload, print
+    print3d send  u1 plate.gcode --start                # upload an existing G-code
 
-Each profile lives in profiles/<name>/: machine.json, process.json,
-filament.json and printer.json (shareable: no addresses).  Where each printer
-is on your network lives outside the repo, in ~/.config/print3d/printers.json
-({"u1": {"host": "192.168.1.50", "port": 7125}}); set it with
-    ./print3d.py set-host u1 192.168.1.50
-Only the Python standard library is used; curl does the upload.
+A Klipper profile is a full, flattened copy of the settings OrcaSlicer used
+for a real print, taken from the CONFIG_BLOCK at the end of its G-code, so the
+CLI slices exactly like the GUI did.  A Prusa profile names presets from your
+PrusaSlicer settings folder.  printer.json in the profile holds the printer's
+kind and address; a PrusaLink API key goes in api.key next to it.
+Only the Python standard library is needed (Pillow for previews); curl uploads.
 """
 import argparse
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -37,11 +36,11 @@ import prusa
 from thumbnails import add_thumbnails
 
 HERE = os.path.dirname(os.path.realpath(__file__))  # follows the ~/.local/bin symlink
-PROFILES = os.path.join(HERE, "profiles")
+EXAMPLES = os.path.join(HERE, "examples")
 ORCA = os.environ.get("ORCA", "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer")
 CONFIG_DIR = os.path.expanduser(os.environ.get("PRINT3D_CONFIG", "~/.config/print3d"))
-LOCAL_FILE = os.path.join(CONFIG_DIR, "printers.json")
-LOCAL_KEYS = ("host", "port", "datadir")   # per-machine, kept out of the repo
+PROFILES = os.path.join(CONFIG_DIR, "profiles")
+LEGACY_HOSTS = os.path.join(CONFIG_DIR, "printers.json")   # older layout; still read
 
 # keys that belong to the printer (machine) preset; everything else that is not
 # a filament key goes to the process preset.
@@ -165,21 +164,31 @@ def fetch_config_from_printer(host, port, filename):
     return urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace")
 
 
-def cmd_import(a):
-    pdir = os.path.join(PROFILES, a.profile)
-    os.makedirs(pdir, exist_ok=True)
-    pfile = os.path.join(pdir, "printer.json")
-    printer = json.load(open(pfile)) if os.path.exists(pfile) else {}
-    if a.host:
-        set_local(a.profile, host=a.host)
-
+def cmd_add_klipper(a):
+    """Klipper/Moonraker printer sliced with OrcaSlicer."""
+    pdir = profile_dir(a.profile, must_exist=False)
+    if a.example:
+        src = os.path.join(EXAMPLES, a.example)
+        if not os.path.isdir(src):
+            sys.exit(f"no example '{a.example}'; have: {', '.join(sorted(os.listdir(EXAMPLES)))}")
+        os.makedirs(pdir, exist_ok=True)
+        for f in os.listdir(src):
+            if f.endswith(".json") and f != "printer.json":
+                shutil.copy(os.path.join(src, f), pdir)
+        printer = save_printer(a.profile, type="moonraker", slicer="orca",
+                               host=a.host, port=a.port)
+        print(f"profile {a.profile}: copied example '{a.example}'")
+        return report_profile(a.profile)
     if a.from_printer:
-        where = local_printers().get(a.profile, {})
-        if "host" not in where:
-            sys.exit(f"give --host the first time (or: print3d set-host {a.profile} ADDRESS)")
-        text = fetch_config_from_printer(where["host"], where.get("port", 7125), a.from_printer)
-    else:
+        host = a.host or load_printer(a.profile, need_host=False, must_exist=False).get("host")
+        if not host:
+            sys.exit("give --host with --from-printer")
+        text = fetch_config_from_printer(host, a.port or 7125, a.from_printer)
+    elif a.from_file:
         text = load_gcode_text(a.from_file)
+    else:
+        sys.exit("give --from-file G-CODE (sliced by OrcaSlicer), --from-printer NAME "
+                 "or --example NAME")
     cfg = config_block(text)
 
     out = {"machine": {}, "process": {}, "filament": {}}
@@ -197,25 +206,78 @@ def cmd_import(a):
     names = dict(machine=cfg.get("printer_settings_id", a.profile),
                  process=cfg.get("print_settings_id", a.profile),
                  filament=split_values(cfg.get("filament_settings_id", '"filament"'))[0])
+    os.makedirs(pdir, exist_ok=True)
     for t, d in out.items():
         d.pop("inherits", None)
         d.update({"type": t, "name": names[t], "from": "User"})
         with open(os.path.join(pdir, f"{t}.json"), "w") as f:
             json.dump(d, f, indent=1, sort_keys=True)
-    for k in LOCAL_KEYS:
-        printer.pop(k, None)
-    with open(pfile, "w") as f:
-        json.dump(printer, f, indent=1)
+    save_printer(a.profile, type="moonraker", slicer="orca", host=a.host, port=a.port)
     print(f"profile {a.profile}: printer '{names['machine']}', process "
           f"'{names['process']}', filament '{names['filament']}' "
           f"({sum(len(d) for d in out.values())} settings)")
+    report_profile(a.profile)
+
+
+def cmd_add_prusa(a):
+    """Prusa with PrusaLink, sliced with PrusaSlicer presets."""
+    printer = prusa.choose_presets(a.datadir, a.printer, a.print, a.filament)
+    save_printer(a.profile, host=a.host, **printer)
+    report_profile(a.profile)
+
+
+def report_profile(name):
+    c = load_printer(name, need_host=False)
+    where = c.get("host")
+    print(f"  saved in {profile_dir(name)}")
+    if not where:
+        print(f"  no address yet: print3d set-host {name} ADDRESS")
+    elif c.get("type") == "prusalink":
+        print(f"  PrusaLink API key: {prusa.key_status(name)}")
+    if where:
+        print(f"  check it: print3d status {name}")
+
+
+def cmd_list(a):
+    names = list_profiles()
+    if not names:
+        print(f"no printers yet (looked in {PROFILES}); add one with "
+              "print3d add-klipper or print3d add-prusa")
+        return
+    for n in names:
+        c = load_printer(n, need_host=False)
+        if c.get("slicer") == "prusaslicer":
+            what = f"Prusa / PrusaSlicer: {c.get('printer_profile')}"
+        else:
+            m = os.path.join(profile_dir(n), "machine.json")
+            pm = json.load(open(m)).get("name", "?") if os.path.exists(m) else "no settings"
+            what = f"Klipper / OrcaSlicer: {pm}"
+        where = c.get("host", "no address")
+        if c.get("port") and c.get("type") != "prusalink":
+            where += f":{c['port']}"
+        extra = f", key {prusa.key_status(n)}" if c.get("type") == "prusalink" else ""
+        print(f"{n:10s} {what}  @ {where}{extra}")
 
 
 # ---- slicing ---------------------------------------------------------------
+def profile_dir(name, must_exist=True):
+    d = os.path.join(PROFILES, name)
+    if must_exist and not os.path.exists(os.path.join(d, "printer.json")):
+        have = list_profiles()
+        sys.exit(f"no printer '{name}'" + (f" (you have: {', '.join(have)})" if have else "")
+                 + "; add it with print3d add-klipper or print3d add-prusa")
+    return d
+
+
+def list_profiles():
+    if not os.path.isdir(PROFILES):
+        return []
+    return sorted(n for n in os.listdir(PROFILES)
+                  if os.path.exists(os.path.join(PROFILES, n, "printer.json")))
+
+
 def profile_paths(name):
-    pdir = os.path.join(PROFILES, name)
-    if not os.path.isdir(pdir):
-        sys.exit(f"no profile '{name}' (run: print3d import {name} ...)")
+    pdir = profile_dir(name)
     return {t: os.path.join(pdir, f"{t}.json") for t in ("machine", "process", "filament")}
 
 
@@ -235,7 +297,7 @@ def overridden_process(proc_path, overrides):
 
 def loaded_colours(profile):
     """Colours loaded in each toolhead, from the U1's print_task_config."""
-    if "host" not in load_printer(profile, need_host=False):
+    if "host" not in load_printer(profile, need_host=False, must_exist=False):
         return []
     try:
         base = printer_cfg(profile)
@@ -392,34 +454,31 @@ def cmd_slice(a):
 
 
 # ---- printer ---------------------------------------------------------------
-def local_printers():
-    if not os.path.exists(LOCAL_FILE):
-        return {}
-    with open(LOCAL_FILE) as f:
-        return json.load(f)
-
-
-def set_local(profile, **values):
-    d = local_printers()
-    d.setdefault(profile, {}).update({k: v for k, v in values.items() if v is not None})
-    os.makedirs(CONFIG_DIR, exist_ok=True)
-    with open(LOCAL_FILE, "w") as f:
-        json.dump(d, f, indent=1)
-    return d[profile]
-
-
-def load_printer(profile, need_host=True):
-    """The repo's printer.json for this profile, plus this machine's address
-    for it from ~/.config/print3d/printers.json."""
-    pfile = os.path.join(PROFILES, profile, "printer.json")
-    if not os.path.exists(pfile):
-        sys.exit(f"no profile '{profile}' (profiles/{profile}/printer.json)")
-    with open(pfile) as f:
-        c = json.load(f)
-    c.update(local_printers().get(profile, {}))
+def load_printer(profile, need_host=True, must_exist=True):
+    """profiles/<name>/printer.json: the printer's kind, slicer and address."""
+    pfile = os.path.join(profile_dir(profile, must_exist), "printer.json")
+    c = {}
+    if os.path.exists(pfile):
+        with open(pfile) as f:
+            c = json.load(f)
+    if os.path.exists(LEGACY_HOSTS) and "host" not in c:
+        with open(LEGACY_HOSTS) as f:
+            c.update(json.load(f).get(profile, {}))
     if need_host and "host" not in c:
         sys.exit(f"don't know where '{profile}' is on your network: "
-                 f"print3d set-host {profile} ADDRESS  (saved in {LOCAL_FILE})")
+                 f"print3d set-host {profile} ADDRESS")
+    return c
+
+
+def save_printer(profile, **values):
+    pdir = profile_dir(profile, must_exist=False)
+    os.makedirs(pdir, exist_ok=True)
+    pfile = os.path.join(pdir, "printer.json")
+    c = load_printer(profile, need_host=False, must_exist=False)
+    c.update({k: v for k, v in values.items() if v is not None})
+    with open(pfile, "w") as f:
+        json.dump(c, f, indent=1)
+        f.write("\n")
     return c
 
 
@@ -542,8 +601,9 @@ def send(profile, gcode, start):
 
 
 def cmd_set_host(a):
-    c = set_local(a.profile, host=a.host, port=a.port)
-    print(f"{a.profile}: {c}  (in {LOCAL_FILE})")
+    profile_dir(a.profile)
+    c = save_printer(a.profile, host=a.host, port=a.port)
+    print(f"{a.profile}: {c['host']}" + (f":{c['port']}" if c.get("port") else ""))
 
 
 def cmd_send(a):
@@ -563,16 +623,35 @@ def main():
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
 
-    s = sub.add_parser("import", help="make a profile from an Orca-sliced G-code")
-    s.add_argument("profile")
-    g = s.add_mutually_exclusive_group(required=True)
-    g.add_argument("--from-file")
-    g.add_argument("--from-printer", metavar="GCODE_NAME")
-    s.add_argument("--host", help="printer address (stored in printer.json)")
-    s.set_defaults(fn=cmd_import)
+    s = sub.add_parser("add-klipper", aliases=["import"],
+                       help="add (or update) a Klipper/Moonraker printer sliced with OrcaSlicer")
+    s.add_argument("profile", help="a short name for the printer, e.g. u1")
+    g = s.add_mutually_exclusive_group()
+    g.add_argument("--from-file", metavar="GCODE",
+                   help="any G-code your OrcaSlicer sliced for this printer, "
+                        "with the settings you want by default")
+    g.add_argument("--from-printer", metavar="GCODE_NAME",
+                   help="the same, read from a file on the printer")
+    g.add_argument("--example", help="copy a bundled profile (see examples/)")
+    s.add_argument("--host", help="printer IP address or hostname")
+    s.add_argument("--port", type=int, help="Moonraker port (default 7125)")
+    s.set_defaults(fn=cmd_add_klipper)
 
-    s = sub.add_parser("set-host", help="save where a printer is on your network "
-                                       "(outside the repo)")
+    s = sub.add_parser("add-prusa",
+                       help="add (or update) a Prusa with PrusaLink, sliced with PrusaSlicer")
+    s.add_argument("profile", help="a short name for the printer, e.g. mk4")
+    s.add_argument("--host", help="printer IP address or hostname")
+    s.add_argument("--printer", help="PrusaSlicer printer preset (default: the one "
+                                     "selected in PrusaSlicer)")
+    s.add_argument("--print", help="print settings preset (default: selected)")
+    s.add_argument("--filament", help="filament preset (default: selected)")
+    s.add_argument("--datadir", help="PrusaSlicer settings folder, if not the usual one")
+    s.set_defaults(fn=cmd_add_prusa)
+
+    s = sub.add_parser("list", help="list your printers")
+    s.set_defaults(fn=cmd_list)
+
+    s = sub.add_parser("set-host", help="change where a printer is on your network")
     s.add_argument("profile")
     s.add_argument("host", help="IP address or hostname")
     s.add_argument("--port", type=int, help="Moonraker port (default 7125)")

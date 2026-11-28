@@ -1,65 +1,83 @@
 ---
 name: print3d
-description: Slice STL files and print them on the user's Snapmaker U1 (OrcaSlicer, Klipper/Moonraker) or Prusa MK3.9S "markey" (PrusaSlicer, PrusaLink) with the `print3d` command. Use when the user asks to print, slice, send to the printer, check the printer, or pick a toolhead/colour for a model.
+description: Slice STL files and print them on the user's own 3D printers with the `print3d` command (OrcaSlicer to Klipper/Moonraker printers, PrusaSlicer to Prusas over PrusaLink). Use when the user asks to print, slice, send to the printer, check a printer, set up a printer, or pick a toolhead/colour for a model.
 ---
 
-# print3d: slice and print on the Snapmaker U1
+# print3d: slice and print on the user's printers
 
-`print3d` (on PATH via `~/.local/bin/print3d`, source in the printer-tools repo:
-`~/github/printer-tools/print3d.py`, README alongside) slices with the
-OrcaSlicer CLI using a profile copied from a real GUI print, then uploads to the
-printer's Moonraker API. Printer addresses are in `~/.config/print3d/printers.json`
-(outside the repo; `print3d set-host <profile> <address>` sets one).
+`print3d` (on PATH via `~/.local/bin/print3d`; source and README in the
+printer-tools repo the symlink points to) slices with a slicer's command line
+and uploads to the printer. Each printer is a named profile in
+`~/.config/print3d/profiles/<name>/`; never assume which printers exist.
+
+## Find the user's printers
+
+```bash
+print3d list
+```
+
+Each line gives the profile name, kind (Klipper/OrcaSlicer or
+Prusa/PrusaSlicer), address, and for Prusas whether the API key is set.
+If the user names a printer loosely ("the Prusa", "the U1"), match it to a
+listed profile; ask if it's ambiguous. If there are none, help them add one
+(below).
 
 ## Before printing
 
-1. `print3d status u1` (also shows progress and time left during a print) — the printer must be `ready` and the job not
-   `printing`/`paused`.
-2. Find which toolhead has the colour the user wants:
-
-   `print3d status u1` ends with one line per toolhead: `tool N: TYPE SUBTYPE #RRGGBB`.
-
-   Tools are numbered 1–4 as on the printer (tool 2 = `T1`).
-3. Starting a print moves real hardware: start one only when the user asked
-   to print in this conversation. If they only said "slice" or "upload", leave
-   off `--start`. Remind them the plate must be clear.
+1. `print3d status <name>`: the printer must be ready/idle, not printing,
+   paused or needing attention. On printers that report it (Snapmaker U1),
+   status ends with one line per toolhead: `tool N: TYPE SUBTYPE #RRGGBB`;
+   use that to pick the toolhead with the colour the user wants. Tools are
+   numbered from 1 as on the printer (tool 2 = `T1`).
+2. Starting a print moves real hardware: start one only when the user asked
+   to print in this conversation. If they only said "slice" or "upload",
+   leave off `--start`. If a previous job finished, the plate may still be
+   full: ask whether it's clear before `--start`.
 
 ## Commands
 
 ```bash
-print3d slice u1 a.stl b.stl --tool 2 -o plate.gcode      # check time/grams first
-print3d print u1 a.stl b.stl --name job --tool 2          # slice + upload only
-print3d print u1 a.stl b.stl --name job --tool 2 --start  # slice + upload + print
-print3d send  u1 plate.gcode --start                      # existing G-code
-print3d slice u1 a.stl --set sparse_infill_density=30% --set wall_loops=3
-print3d print u1 cap.stl --tool 3 --change-at 2.85:2   # start red (tool 3), white from Z 2.85
+print3d slice <name> a.stl b.stl -o plate.gcode      # check time/grams first
+print3d print <name> a.stl b.stl --name job          # slice + upload only
+print3d print <name> a.stl b.stl --name job --start  # slice + upload + print
+print3d send  <name> plate.gcode --start             # existing G-code
 ```
 
-- All models go on one plate, auto-arranged; they all print with the one `--tool`.
-- `--change-at Z:TOOL` (repeatable) switches toolhead at the layer printed at
-  height Z; designs that need it say which Z (e.g. holiday_gems/santa.py).
-  Check the "switches to tool N at layer L" lines it prints.
-- `--no-tower` drops the prime tower for colour changes (faster, less
-  filament; the U1 still purges the new nozzle). Default keeps the tower.
-- After slicing, sanity-check the G-code: `grep -nE '^T[0-9]' plate.gcode`
-  should show only the chosen tool, and the time/grams line should be plausible.
+- All models go on one plate, laid out automatically (repeat a file for copies).
+- Check the "sliced N model(s) ... time, grams" line is plausible.
 - `--start` refuses if the printer is busy.
-- To change filament/layer/temperature defaults, the user slices something in
-  the OrcaSlicer GUI with the wanted settings and sends it to the printer; then
-  `print3d import u1 --from-printer "<file>.gcode"`.
 
-## Prusa MK3.9S (profile `markey`)
+### Multi-tool printers (Klipper/OrcaSlicer, e.g. Snapmaker U1)
 
-Same commands with `markey` instead of `u1`. It slices with the PrusaSlicer CLI
-using the presets named in `profiles/markey/printer.json` and sends through
-PrusaLink.
+- `--tool N` prints everything with toolhead N.
+- `--change-at Z:TOOL` (repeatable) switches toolhead at the layer printed at
+  height Z; designs that need it say which Z. Check the "switches to tool N
+  at layer L" lines it prints, and `grep -nE '^T[0-9]' plate.gcode`.
+- `--no-tower` drops the prime tower for colour changes (faster, less
+  filament). The default keeps it.
+- `--set key=value` overrides an OrcaSlicer process setting
+  (e.g. `sparse_infill_density=30%`).
 
-- One toolhead: no `--tool`, no `--no-tower`. `--change-at Z` (no `:TOOL`)
-  inserts an M600 filament change; the printer pauses for the user to swap
-  filament, so tell them. Z must be an exact layer height (0.2 mm layers from
-  0.2), e.g. 2.8 for the holiday_gems two-colour designs.
-- `--filament "<PrusaSlicer filament preset>"` for another filament, e.g.
-  `"Generic PLA Silk @MK4S"`; `--set` takes PrusaSlicer setting names.
-- `status`/`send` need the PrusaLink API key in `~/.config/print3d/markey.key`
-  or `PRINT3D_MARKEY_API_KEY`. Don't read or copy the key yourself (not from
-  PrusaSlicer's settings either); if it's missing, ask the user to add it.
+### Single-tool printers (Prusa/PrusaSlicer)
+
+- No `--tool` or `--no-tower`. `--change-at Z` (no `:TOOL`) inserts an M600
+  filament change; the printer pauses for the user to swap filament, so tell
+  them. Z must be an exact layer height (it names the nearest if not).
+- `--filament "<PrusaSlicer filament preset>"` for another filament;
+  `--set` takes PrusaSlicer setting names (`fill_density=30%`).
+
+## Setting up a printer
+
+- Klipper/Moonraker: the user slices anything for that printer in the
+  OrcaSlicer GUI with the settings they want as defaults and exports the
+  G-code; then
+  `print3d add-klipper <name> --from-file <that.gcode> --host <address>`.
+  Re-run it the same way to change defaults. `--example snapmaker-u1` copies
+  the bundled Snapmaker U1 profile instead.
+- Prusa with PrusaLink:
+  `print3d add-prusa <name> --host <address>` uses the presets selected in
+  PrusaSlicer, or `--printer/--print/--filament "<preset>"`.
+- `print3d set-host <name> <address>` changes an address.
+- A Prusa's PrusaLink API key goes in the `api.key` file the command names.
+  Don't read, copy or type the key yourself (not from PrusaSlicer's settings
+  either); ask the user to put it there.

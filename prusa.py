@@ -1,18 +1,17 @@
 """PrusaSlicer slicing and PrusaLink printing for print3d.
 
-A PrusaSlicer profile names presets from your PrusaSlicer settings folder, so
-the CLI slices with exactly what the GUI has.  profiles/<name>/printer.json:
+A Prusa profile (~/.config/print3d/profiles/<name>/printer.json, made by
+`print3d add-prusa`) names presets from your PrusaSlicer settings folder, so
+the CLI slices with exactly what the GUI has:
 
-    {"type": "prusalink", "slicer": "prusaslicer",
-     "printer_profile": "Original Prusa MK3.9S 0.4 nozzle",
+    {"type": "prusalink", "slicer": "prusaslicer", "host": "prusa.local",
+     "printer_profile": "Original Prusa MK4S 0.4 nozzle",
      "print_profile": "0.20mm SPEED @MK4S 0.4",
-     "filament_profile": "Prusament PLA Blend @MK4S",
+     "filament_profile": "Prusament PLA @PG",
      "bed": [250, 210]}
 
-The printer's address is in ~/.config/print3d/printers.json (print3d
-set-host NAME ADDRESS), and the PrusaLink API key in the environment variable
-PRINT3D_<NAME>_API_KEY or ~/.config/print3d/<name>.key (one line).  Neither
-is stored in this repo.
+The PrusaLink API key goes in api.key in the same folder (one line), or in
+the environment variable PRINT3D_<NAME>_API_KEY.
 
 PrusaSlicer 2.9's CLI can't merge or arrange several models (--merge crashes),
 so the models are laid out here and handed over as one 3MF.  The CLI writes no
@@ -22,6 +21,7 @@ changes inserted at the requested layer.
 import json
 import os
 import re
+import shutil
 import struct
 import subprocess
 import sys
@@ -196,15 +196,132 @@ def slice_models(printer, models, out_path, overrides=(), filament=None):
     return out_path
 
 
+# ---- setting up a printer ----------------------------------------------------
+def _selected_presets(datadir):
+    """The presets selected in the PrusaSlicer GUI, from PrusaSlicer.ini."""
+    sel, section = {}, None
+    ini = os.path.join(datadir, "PrusaSlicer.ini")
+    if os.path.exists(ini):
+        for line in open(ini, errors="replace"):
+            line = line.strip()
+            if line.startswith("["):
+                section = line
+            elif section == "[presets]" and " = " in line:
+                k, v = line.split(" = ", 1)
+                sel[k] = v
+    return sel
+
+
+def _compatible(datadir, printer_profile):
+    """{print preset: [filament presets]} PrusaSlicer offers for a printer."""
+    with tempfile.TemporaryDirectory() as td:
+        out = os.path.join(td, "q.json")
+        subprocess.run([PRUSASLICER, "--datadir", datadir, "--query-print-filament-profiles",
+                        "--printer-profile", printer_profile, "--output", out],
+                       capture_output=True, text=True, cwd=td)
+        if not os.path.exists(out):
+            return None
+        d = json.load(open(out))
+    return {p["name"]: [f["name"] if isinstance(f, dict) else f
+                        for f in p.get("filament_profiles") or []]
+            for p in d.get("print_profiles", [])}
+
+
+def _bed_size(datadir, printer_profile, print_profile, filament_profile):
+    """Slice a 5 mm cube once and read bed_shape from the G-code."""
+    with tempfile.TemporaryDirectory() as td:
+        stl, out = os.path.join(td, "cube.stl"), os.path.join(td, "cube.gcode")
+        v = [(x, y, z) for x in (0, 5) for y in (0, 5) for z in (0, 5)]
+        faces = [(0, 2, 3), (0, 3, 1), (4, 5, 7), (4, 7, 6), (0, 1, 5), (0, 5, 4),
+                 (2, 6, 7), (2, 7, 3), (0, 4, 6), (0, 6, 2), (1, 3, 7), (1, 7, 5)]
+        with open(stl, "wb") as f:
+            f.write(b"\0" * 80 + struct.pack("<I", len(faces)))
+            for a, b, c in faces:
+                f.write(struct.pack("<12fH", 0, 0, 0, *v[a], *v[b], *v[c], 0))
+        subprocess.run([PRUSASLICER, "--datadir", datadir, "--printer-profile", printer_profile,
+                        "--print-profile", print_profile, "--material-profile", filament_profile,
+                        "--binary-gcode=0", "--export-gcode", "--output", out, stl],
+                       capture_output=True, text=True, cwd=td)
+        if not os.path.exists(out):
+            return None
+        m = re.search(r"^; bed_shape = (.*)$", open(out, errors="replace").read(), re.M)
+    if not m:
+        return None
+    pts = [tuple(map(float, p.split("x"))) for p in m[1].split(",")]
+    return [max(x for x, _ in pts), max(y for _, y in pts)]
+
+
+def choose_presets(datadir=None, printer_profile=None, print_profile=None,
+                   filament_profile=None):
+    """Settings for a new Prusa profile.  Anything not given comes from what is
+    selected in PrusaSlicer; the choice is checked against what PrusaSlicer
+    offers for that printer."""
+    if not (os.path.exists(PRUSASLICER) or shutil.which(PRUSASLICER)):
+        sys.exit("PrusaSlicer not found; install it, or set PRUSASLICER to its program")
+    dd = os.path.expanduser(datadir or DATADIR)
+    if not os.path.isdir(dd):
+        sys.exit(f"no PrusaSlicer settings folder at {dd}; run PrusaSlicer once, "
+                 "or give --datadir")
+    sel = _selected_presets(dd)
+    printer_profile = printer_profile or sel.get("printer")
+    if not printer_profile:
+        sys.exit("give --printer \"<PrusaSlicer printer preset>\" (none is selected in PrusaSlicer)")
+    options = _compatible(dd, printer_profile)
+    if not options:
+        sys.exit(f"PrusaSlicer doesn't know a printer preset '{printer_profile}' "
+                 "(use the name shown in PrusaSlicer's printer list)")
+    print_profile = print_profile or (sel.get("print") if sel.get("print") in options
+                                      else next(iter(options)))
+    if print_profile not in options:
+        sys.exit(f"'{print_profile}' isn't offered for {printer_profile}; choose from:\n  "
+                 + "\n  ".join(options))
+    fils = options[print_profile]
+    filament_profile = filament_profile or (sel.get("filament") if sel.get("filament") in fils
+                                            else (fils[0] if fils else None))
+    if filament_profile not in fils:
+        sys.exit(f"'{filament_profile}' isn't offered for {print_profile}; choose from:\n  "
+                 + "\n  ".join(fils) + "\n(PrusaSlicer lists only filaments you've enabled)")
+    bed = _bed_size(dd, printer_profile, print_profile, filament_profile)
+    if not bed:
+        sys.exit("PrusaSlicer couldn't slice a test cube with those presets")
+    c = {"type": "prusalink", "slicer": "prusaslicer", "printer_profile": printer_profile,
+         "print_profile": print_profile, "filament_profile": filament_profile, "bed": bed}
+    if datadir:
+        c["datadir"] = datadir
+    print(f"printer {printer_profile}\nprint   {print_profile}\nfilament {filament_profile}"
+          f"\nbed     {bed[0]:g} x {bed[1]:g} mm")
+    return c
+
+
 # ---- PrusaLink --------------------------------------------------------------
-def api_key(profile):
+def _conf():
+    return os.path.expanduser(os.environ.get("PRINT3D_CONFIG", "~/.config/print3d"))
+
+
+def key_path(profile):
+    return os.path.join(_conf(), "profiles", profile, "api.key")
+
+
+def _find_key(profile):
     key = os.environ.get(f"PRINT3D_{profile.upper()}_API_KEY")
-    conf = os.path.expanduser(os.environ.get("PRINT3D_CONFIG", "~/.config/print3d"))
-    path = os.path.join(conf, f"{profile}.key")
-    if not key and os.path.exists(path):
-        key = open(path).read().strip()
+    for path in (key_path(profile), os.path.join(_conf(), f"{profile}.key")):  # 2nd: old place
+        if not key and os.path.exists(path):
+            with open(path) as f:
+                key = f.read().strip()
+    return key
+
+
+def key_status(profile):
+    """Whether a key is set, without showing it."""
+    if _find_key(profile):
+        return "set"
+    return f"missing (put it in {key_path(profile)})"
+
+
+def api_key(profile):
+    key = _find_key(profile)
     if not key:
-        sys.exit(f"no PrusaLink API key for '{profile}': put it in {path} "
+        sys.exit(f"no PrusaLink API key for '{profile}': put it in {key_path(profile)} "
                  f"(or set PRINT3D_{profile.upper()}_API_KEY).  It's on the printer "
                  "under Settings > Network > PrusaLink, or in PrusaLink's web page.")
     return key
