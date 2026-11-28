@@ -54,7 +54,12 @@ print3d send  <name> plate.gcode --start             # existing G-code
   height Z; designs that need it say which Z. Check the "switches to tool N
   at layer L" lines it prints, and `grep -nE '^T[0-9]' plate.gcode`.
 - `--no-tower` drops the prime tower for colour changes (faster, less
-  filament). The default keeps it.
+  filament). The default keeps it; keep it for small plates or thin colour
+  bands, and when a filament was loaded just before the print (a no-tower
+  change to freshly loaded filament has failed on the U1).
+- `--purge-at-start` (Snapmaker U1) pre-extrudes every tool the job switches
+  to during the start G-code, so freshly loaded filament reaches the nozzle;
+  use it with `--no-tower`. Check the "pre-extrudes tool N at the start" line.
 - `--set key=value` overrides an OrcaSlicer process setting
   (e.g. `sparse_infill_density=30%`).
 

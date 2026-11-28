@@ -68,9 +68,10 @@ Repeat a file to print copies. Slicing reports time and filament, and adds previ
 print3d print u1 a.stl --tool 2 --start                          # print with toolhead 2 (T1)
 print3d print u1 cap.stl --tool 3 --change-at 2.85:2 --start     # switch to tool 2 at Z 2.85
 print3d print u1 cap.stl --tool 3 --change-at 2.85:2 --no-tower --start
+print3d print u1 cap.stl --tool 3 --change-at 2.85:2 --no-tower --purge-at-start --start
 ```
 
-Tools are numbered from 1 as on the printer. `--change-at Z:TOOL` (repeatable) switches toolhead at the layer printed at height Z, the same as a filament change on the GUI's layer slider; a height between layers snaps to the next layer, and it prints where each switch landed. The switch uses the printer's tool-change sequence and a prime tower; `--no-tower` skips the tower (faster, less filament, but no wipe before the new colour's first layer).
+Tools are numbered from 1 as on the printer. `--change-at Z:TOOL` (repeatable) switches toolhead at the layer printed at height Z, the same as a filament change on the GUI's layer slider; a height between layers snaps to the next layer, and it prints where each switch landed. The switch uses the printer's tool-change sequence and a prime tower; `--no-tower` skips the tower (faster, less filament, but no wipe before the new colour's first layer). Without the tower, a filament loaded just before the print may not have reached the nozzle by the switch: on a small plate of menorahs with two-layer flames, the whole first yellow layer failed. Keep the tower for small plates or thin colour bands, or add `--purge-at-start` (Snapmaker U1): during the start G-code, right after the first tool's pre-extrude, it heats each tool `--change-at` switches to, runs the U1's own `SM_PRINT_PREEXTRUDE_FILAMENT` for it, and turns it off again until its switch.
 
 On a Snapmaker U1, `status` also lists what each toolhead has loaded (`tool 2: PLA SnapSpeed #E2DEDB`), and the slice colours each filament slot to match, so previews show real colours. On the U1 a tool change adds about 1½ minutes and 0.6 g with the tower; without it the U1 still heats and purges the new nozzle with its own macro.
 

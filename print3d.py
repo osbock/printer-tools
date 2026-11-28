@@ -351,6 +351,41 @@ def changes_json(changes, colours, td):
     return path
 
 
+def purge_at_start(gcode_path, tools):
+    """Snapmaker U1: pre-extrude each of `tools` (1-based) during the start
+    G-code, right after it pre-extrudes the first tool, so filament loaded
+    just before the print reaches the nozzle before that tool's first layer.
+    Uses the printer's own SM_PRINT_PREEXTRUDE_FILAMENT macro, as its tool
+    changes do.  -> the tools purged."""
+    with open(gcode_path, errors="replace") as f:
+        lines = f.read().split("\n")
+    temps = re.search(r"^; nozzle_temperature = (.*)$", "\n".join(lines[-3000:]), re.M)
+    temps = [int(float(t)) for t in temps[1].split(",")] if temps else []
+    i = next((k for k, l in enumerate(lines) if l.startswith("SM_PRINT_PREEXTRUDE_FILAMENT")), None)
+    if i is None:
+        sys.exit("--purge-at-start needs a Snapmaker U1 profile (its start G-code "
+                 "pre-extrudes with SM_PRINT_PREEXTRUDE_FILAMENT); nothing changed")
+    m = re.search(r"INDEX=(\d+)", lines[i])
+    first = int(m[1]) if m else 0
+    if i + 1 < len(lines) and re.match(rf"M104 T{first} S\d+", lines[i + 1]):
+        i += 1                                   # after its drop to standby
+    add, done = ["", "; print3d --purge-at-start"], []
+    for t in tools:
+        n = t - 1
+        if n == first or t in done:
+            continue
+        temp = temps[n] if n < len(temps) else (temps[0] if temps else 220)
+        add += [f"M104 T{n} S{temp}", f"T{n}", f"M109 T{n} S{temp}",
+                f"SM_PRINT_PREEXTRUDE_FILAMENT INDEX={n}", f"M104 T{n} S0"]
+        done.append(t)
+    if not done:
+        return []
+    lines[i + 1:i + 1] = add + [f"T{first}", ""]
+    with open(gcode_path, "w") as f:
+        f.write("\n".join(lines))
+    return done
+
+
 def report_changes(gcode_path):
     """Where the tool changes actually landed: [(layer, z, tool), ...]."""
     found, z, layer, current = [], None, 0, None
@@ -368,7 +403,8 @@ def report_changes(gcode_path):
     return found
 
 
-def slice_models(profile, models, out_path, overrides=(), tool=1, changes=(), filament=None):
+def slice_models(profile, models, out_path, overrides=(), tool=1, changes=(), filament=None,
+                 purge=False):
     """Slice with the profile's slicer, add previews and report the result."""
     printer = load_printer(profile, need_host=False)
     if printer.get("slicer") == "prusaslicer":
@@ -382,6 +418,12 @@ def slice_models(profile, models, out_path, overrides=(), tool=1, changes=(), fi
         if any(t is None for _, t in changes):
             sys.exit("--change-at wants Z:TOOL for a multi-tool printer")
         slice_orca(profile, models, out_path, overrides, tool, changes)
+    if purge:
+        if printer.get("slicer") == "prusaslicer":
+            sys.exit("--purge-at-start is for multi-tool printers")
+        if not changes:
+            print("note: --purge-at-start does nothing without --change-at")
+        purged = purge_at_start(out_path, [t for _, t in changes])
     added = add_thumbnails(out_path)   # the CLIs can't render their own previews
     info = {}
     with open(out_path, errors="replace") as f:
@@ -398,6 +440,8 @@ def slice_models(profile, models, out_path, overrides=(), tool=1, changes=(), fi
         for layer, z in prusa.insert_colour_changes(out_path, [z for z, _ in changes]):
             print(f"  filament change (M600) at layer {layer} (Z {z:g})")
     elif changes:
+        if purge and purged:
+            print("  pre-extrudes tool " + ", ".join(map(str, purged)) + " at the start")
         landed = report_changes(out_path)
         for layer, z, t in landed:
             print(f"  switches to tool {t} at layer {layer} (Z {z})")
@@ -450,7 +494,7 @@ def process_overrides(a):
 def cmd_slice(a):
     out = a.output or os.path.join(os.getcwd(), (a.name or "plate") + ".gcode")
     slice_models(a.profile, a.models, out, process_overrides(a), a.tool,
-                 parse_changes(a.change_at), a.filament)
+                 parse_changes(a.change_at), a.filament, a.purge_at_start)
 
 
 # ---- printer ---------------------------------------------------------------
@@ -614,7 +658,7 @@ def cmd_print(a):
     name = a.name or os.path.splitext(os.path.basename(a.models[0]))[0]
     out = os.path.join(tempfile.gettempdir(), f"{name}.gcode")
     slice_models(a.profile, a.models, out, process_overrides(a), a.tool,
-                 parse_changes(a.change_at), a.filament)
+                 parse_changes(a.change_at), a.filament, a.purge_at_start)
     send(a.profile, out, a.start)
 
 
@@ -679,6 +723,10 @@ def main():
                        help="switch to TOOL at the layer printed at height Z (mm), "
                             "e.g. --change-at 2.85:2; repeatable.  On a single-tool "
                             "printer give just Z for an M600 filament change")
+        s.add_argument("--purge-at-start", action="store_true",
+                       help="Snapmaker U1: pre-extrude every tool --change-at switches to "
+                            "during the start G-code (for filament loaded just before "
+                            "the print; pairs well with --no-tower)")
         s.add_argument("--filament", metavar="PRESET",
                        help="PrusaSlicer profiles: filament preset to use instead of "
                             "the profile's, e.g. 'Generic PLA Silk @MK4S'")
