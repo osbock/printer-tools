@@ -1,6 +1,6 @@
 ---
 name: print3d
-description: Slice STL files with OrcaSlicer and print them on Kevin's Snapmaker U1 (Klipper/Moonraker) with the `print3d` command. Use when the user asks to print, slice, send to the printer, check the printer, or pick a toolhead/colour for a model.
+description: Slice STL files and print them on Kevin's Snapmaker U1 (OrcaSlicer, Klipper/Moonraker) or Prusa MK3.9S "markey" (PrusaSlicer, PrusaLink) with the `print3d` command. Use when the user asks to print, slice, send to the printer, check the printer, or pick a toolhead/colour for a model.
 ---
 
 # print3d: slice and print on the Snapmaker U1
@@ -49,3 +49,19 @@ print3d print u1 cap.stl --tool 3 --change-at 2.85:2   # start red (tool 3), whi
 - To change filament/layer/temperature defaults, the user slices something in
   the OrcaSlicer GUI with the wanted settings and sends it to the printer; then
   `print3d import u1 --from-printer "<file>.gcode"`.
+
+## Prusa MK3.9S (profile `markey`)
+
+Same commands with `markey` instead of `u1`. It slices with the PrusaSlicer CLI
+using the presets named in `profiles/markey/printer.json` and sends through
+PrusaLink at prusa.local.
+
+- One toolhead: no `--tool`, no `--no-tower`. `--change-at Z` (no `:TOOL`)
+  inserts an M600 filament change; the printer pauses for the user to swap
+  filament, so tell them. Z must be an exact layer height (0.2 mm layers from
+  0.2), e.g. 2.8 for the holiday_gems two-colour designs.
+- `--filament "<PrusaSlicer filament preset>"` for another filament, e.g.
+  `"Generic PLA Silk @MK4S"`; `--set` takes PrusaSlicer setting names.
+- `status`/`send` need the PrusaLink API key in `~/.config/print3d/markey.key`
+  or `PRINT3D_MARKEY_API_KEY`. Don't read or copy the key yourself (not from
+  PrusaSlicer's settings either); if it's missing, ask Kevin to add it.

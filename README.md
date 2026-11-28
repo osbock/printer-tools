@@ -1,6 +1,13 @@
 # printer-tools
 
-Local 3D-printing tools. `print3d.py` slices STLs with the OrcaSlicer CLI and sends the G-code to a Klipper printer through Moonraker. It is set up for the Snapmaker U1 (profile `u1`, Moonraker at 192.168.1.50:7125).
+Local 3D-printing tools. `print3d.py` slices STLs and sends the G-code to a printer. Two printers are set up:
+
+| Profile | Printer | Slicer | Sends through |
+|---|---|---|---|
+| `u1` | Snapmaker U1 (4 toolheads) | OrcaSlicer CLI | Moonraker at 192.168.1.50:7125 |
+| `markey` | Prusa MK3.9S | PrusaSlicer CLI | PrusaLink at prusa.local |
+
+The commands are the same for both; see [Prusa (PrusaSlicer + PrusaLink)](#prusa-prusaslicer--prusalink) for what differs.
 
 ```bash
 ./print3d.py status u1                                   # idle? temps, progress, time left
@@ -55,3 +62,32 @@ This uses OrcaSlicer's `--load-custom-gcodes` (a ToolChange per layer, the same 
 ## Preview thumbnails
 
 The OrcaSlicer CLI can't render its 3D view, so its G-code has no preview images. `print3d` adds them itself (`thumbnails.py`): a top view of the toolpaths inside the printed objects, coloured by each toolhead's filament (colour changes show) and shaded by height. It writes the sizes the profile asks for (`thumbnails = 48x48/PNG, 300x300/PNG` on the U1), in the same `THUMBNAIL_BLOCK` format and place as the GUI, so Moonraker and the printer screen pick them up. It needs Pillow; without it slicing still works, just without previews.
+
+## Prusa (PrusaSlicer + PrusaLink)
+
+`profiles/markey/printer.json` has no copied settings. It names presets from your PrusaSlicer settings folder (`~/Library/Application Support/PrusaSlicer`), so the CLI slices with exactly what the GUI has, user presets included:
+
+```json
+{"type": "prusalink", "host": "prusa.local", "slicer": "prusaslicer",
+ "printer_profile": "Original Prusa MK3.9S 0.4 nozzle",
+ "print_profile": "0.20mm SPEED @MK4S 0.4",
+ "filament_profile": "Prusament PLA Blend @MK4S",
+ "bed": [250, 210]}
+```
+
+Edit the preset names to change the defaults. For one job, `--filament "Generic PLA Silk @MK4S"` picks another filament preset, and `--set key=value` becomes a PrusaSlicer CLI option (`--set fill_density=30%` → `--fill-density 30%`; PrusaSlicer's setting names, not Orca's). PrusaSlicer is found in `/Applications/Original Prusa Drivers/` or `/Applications/`; override with `PRUSASLICER=...`.
+
+```bash
+./print3d.py status markey
+./print3d.py slice markey a.stl b.stl -o plate.gcode
+./print3d.py print markey menorah.stl --change-at 2.8 --start   # M600 filament change at Z 2.8
+./print3d.py print markey star.stl --filament "Generic PLA Silk @MK4S" --start
+```
+
+What differs from the U1:
+
+- **Layout.** PrusaSlicer 2.9.6's CLI crashes on `--merge` and doesn't arrange. `prusa.py` lays the parts out itself (rows by bounding box, 4 mm apart, 8 mm clear of the bed edge, centred) and hands PrusaSlicer one 3MF. Fine for flat parts; less tight than Orca's arrange.
+- **Colour change.** One toolhead, so `--change-at Z` (no `:TOOL`) inserts an `M600` filament change at the start of the layer printed at Z. The printer stops and asks for the new filament. The height must be a layer's exact Z (layers are 0.2 mm from 0.2 on the default profile); otherwise it names the nearest.
+- **G-code.** Plain text `.gcode` (`--binary-gcode=0`), which Prusa firmware prints as well as `.bgcode`.
+- **Previews.** Added like on the U1, in Prusa's format: `16x16`, `313x173` and `480x240` as QOI, `380x285` as PNG (the sizes the printer profile asks for).
+- **Sending.** PrusaLink's API (`/api/v1/status`, `/api/v1/job`, `PUT /api/v1/files/<storage>/<name>` to upload, then `POST` on the file to start it; the MK3.9S answers 500 to an upload over an existing file, so a file of the same name is deleted first, unless it is the one printing). It needs the printer's API key, kept outside the repo: put it in `~/.config/print3d/markey.key` (one line), or set `PRINT3D_MARKEY_API_KEY`. The key is on the printer under Settings > Network > PrusaLink. `--start` refuses if the printer is printing, paused, busy or needs attention.

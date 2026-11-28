@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Slice STLs with OrcaSlicer's CLI and send them to a Klipper printer (Moonraker).
+"""Slice STLs with OrcaSlicer's CLI and send them to a Klipper printer (Moonraker),
+or with PrusaSlicer's CLI to a Prusa (PrusaLink; see prusa.py).
 
 Profiles are full, flattened copies of the settings OrcaSlicer used for a real
 print, taken from the CONFIG_BLOCK at the end of a G-code file.  That way the
@@ -29,6 +30,7 @@ import tempfile
 import urllib.parse
 import urllib.request
 
+import prusa
 from thumbnails import add_thumbnails
 
 HERE = os.path.dirname(os.path.realpath(__file__))  # follows the ~/.local/bin symlink
@@ -257,10 +259,10 @@ def parse_changes(specs):
     for spec in specs:
         z, sep, t = spec.partition(":")
         try:
-            out.append((float(z), int(t)))
+            out.append((float(z), int(t) if sep else None))
         except ValueError:
             sys.exit(f"--change-at wants Z:TOOL, e.g. 2.85:2 (got {spec!r})")
-        if not sep or out[-1][1] < 1:
+        if sep and out[-1][1] < 1:
             sys.exit(f"--change-at wants Z:TOOL with TOOL from 1 (got {spec!r})")
     return sorted(out)
 
@@ -294,7 +296,46 @@ def report_changes(gcode_path):
     return found
 
 
-def slice_models(profile, models, out_path, overrides=(), tool=1, changes=()):
+def slice_models(profile, models, out_path, overrides=(), tool=1, changes=(), filament=None):
+    """Slice with the profile's slicer, add previews and report the result."""
+    printer = load_printer(profile)
+    if printer.get("slicer") == "prusaslicer":
+        if tool != 1:
+            sys.exit("this printer has one toolhead; leave out --tool")
+        prusa.slice_models(printer, models, out_path, overrides, filament)
+    else:
+        if filament:
+            sys.exit("--filament is for PrusaSlicer profiles; Orca profiles use "
+                     "the filament they were imported with")
+        if any(t is None for _, t in changes):
+            sys.exit("--change-at wants Z:TOOL for a multi-tool printer")
+        slice_orca(profile, models, out_path, overrides, tool, changes)
+    added = add_thumbnails(out_path)   # the CLIs can't render their own previews
+    info = {}
+    with open(out_path, errors="replace") as f:
+        for line in f:
+            m = re.match(r"^; (estimated printing time \(normal mode\)|total filament used \[g\]) = (.*)", line)
+            if m:
+                info[m[1]] = m[2]
+    print(f"sliced {len(models)} model(s) -> {out_path}  "
+          f"time {info.get('estimated printing time (normal mode)', '?')}, "
+          f"{info.get('total filament used [g]', '?')} g")
+    if added:
+        print("  preview thumbnails: " + ", ".join(f"{w}x{h}" for w, h in added))
+    if changes and printer.get("slicer") == "prusaslicer":
+        for layer, z in prusa.insert_colour_changes(out_path, [z for z, _ in changes]):
+            print(f"  filament change (M600) at layer {layer} (Z {z:g})")
+    elif changes:
+        landed = report_changes(out_path)
+        for layer, z, t in landed:
+            print(f"  switches to tool {t} at layer {layer} (Z {z})")
+        if len(landed) != len(changes):
+            sys.exit(f"expected {len(changes)} tool change(s) but found {len(landed)} "
+                     "in the G-code; check the heights against the layer list")
+    return out_path
+
+
+def slice_orca(profile, models, out_path, overrides=(), tool=1, changes=()):
     """tool is the printer's 1-based toolhead number (tool 2 = T1).
     changes: [(z, tool), ...] switch toolhead at the layer printed at height z."""
     p = profile_paths(profile)
@@ -323,32 +364,13 @@ def slice_models(profile, models, out_path, overrides=(), tool=1, changes=()):
         if len(produced) > 1:
             print(f"note: {len(produced)} plates; keeping plate_1 only")
         os.replace(os.path.join(td, sorted(produced)[0]), out_path)
-    added = add_thumbnails(out_path)   # the CLI can't render its own previews
-    info = {}
-    with open(out_path, errors="replace") as f:
-        for line in f:
-            m = re.match(r"^; (estimated printing time \(normal mode\)|total filament used \[g\]) = (.*)", line)
-            if m:
-                info[m[1]] = m[2]
-    print(f"sliced {len(models)} model(s) -> {out_path}  "
-          f"time {info.get('estimated printing time (normal mode)', '?')}, "
-          f"{info.get('total filament used [g]', '?')} g")
-    if added:
-        print("  preview thumbnails: " + ", ".join(f"{w}x{h}" for w, h in added))
-    if changes:
-        landed = report_changes(out_path)
-        for layer, z, t in landed:
-            print(f"  switches to tool {t} at layer {layer} (Z {z})")
-        if len(landed) != len(changes):
-            sys.exit(f"expected {len(changes)} tool change(s) but found {len(landed)} "
-                     "in the G-code; check the heights against the layer list")
     return out_path
 
 
 def process_overrides(a):
     """--set values plus the shortcut flags."""
     sets = list(a.set)
-    if a.no_tower:
+    if a.no_tower and load_printer(a.profile).get("slicer") != "prusaslicer":
         sets.append("enable_prime_tower=0")
     return sets
 
@@ -356,15 +378,23 @@ def process_overrides(a):
 def cmd_slice(a):
     out = a.output or os.path.join(os.getcwd(), (a.name or "plate") + ".gcode")
     slice_models(a.profile, a.models, out, process_overrides(a), a.tool,
-                 parse_changes(a.change_at))
+                 parse_changes(a.change_at), a.filament)
 
 
 # ---- printer ---------------------------------------------------------------
-def printer_cfg(profile):
+def load_printer(profile):
     pfile = os.path.join(PROFILES, profile, "printer.json")
     if not os.path.exists(pfile):
         sys.exit(f"no printer.json for profile '{profile}'")
-    c = json.load(open(pfile))
+    return json.load(open(pfile))
+
+
+def is_prusalink(profile):
+    return load_printer(profile).get("type") == "prusalink"
+
+
+def printer_cfg(profile):
+    c = load_printer(profile)
     return f"http://{c['host']}:{c.get('port', 7125)}"
 
 
@@ -422,6 +452,8 @@ def job_progress(base, s):
 
 
 def cmd_status(a):
+    if is_prusalink(a.profile):
+        return prusa.status(load_printer(a.profile), a.profile)
     base = printer_cfg(a.profile)
     s = get_state(base)
     ps = s["print_stats"]
@@ -436,6 +468,8 @@ def cmd_status(a):
 
 
 def send(profile, gcode, start):
+    if is_prusalink(profile):
+        return prusa.send(load_printer(profile), profile, gcode, start)
     base = printer_cfg(profile)
     if start:
         st = get_state(base)
@@ -464,7 +498,7 @@ def cmd_print(a):
     name = a.name or os.path.splitext(os.path.basename(a.models[0]))[0]
     out = os.path.join(tempfile.gettempdir(), f"{name}.gcode")
     slice_models(a.profile, a.models, out, process_overrides(a), a.tool,
-                 parse_changes(a.change_at))
+                 parse_changes(a.change_at), a.filament)
     send(a.profile, out, a.start)
 
 
@@ -492,7 +526,8 @@ def main():
         s.add_argument("models", nargs="+")
         s.add_argument("--name", help="job / file name (no extension)")
         s.add_argument("--set", action="append", default=[], metavar="KEY=VALUE",
-                       help="override a process setting, e.g. --set sparse_infill_density=20%%")
+                       help="override a process setting, e.g. --set sparse_infill_density=20%% "
+                            "(PrusaSlicer: --set fill_density=20%%)")
         s.add_argument("--tool", type=int, default=1,
                        help="toolhead to print with, numbered from 1 like the printer (default 1 = T0)")
         s.add_argument("--no-tower", action="store_true",
@@ -500,7 +535,11 @@ def main():
                             "the U1 still purges the new nozzle with its own macro)")
         s.add_argument("--change-at", action="append", default=[], metavar="Z:TOOL",
                        help="switch to TOOL at the layer printed at height Z (mm), "
-                            "e.g. --change-at 2.85:2; repeatable")
+                            "e.g. --change-at 2.85:2; repeatable.  On a single-tool "
+                            "printer give just Z for an M600 filament change")
+        s.add_argument("--filament", metavar="PRESET",
+                       help="PrusaSlicer profiles: filament preset to use instead of "
+                            "the profile's, e.g. 'Generic PLA Silk @MK4S'")
         if nm == "slice":
             s.add_argument("-o", "--output")
         else:

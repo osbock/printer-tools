@@ -16,7 +16,8 @@ The X1C does not run Moonraker, so `print3d` can slice for it but not send.
   export should still carry the CONFIG_BLOCK.
 - The printer wants a sliced `.gcode.3mf`, not bare G-code. Try
   `--slice 0 --export-3mf out.gcode.3mf` (untested).
-- Profiles need a "printer kind" so `send`/`status` pick Moonraker or Bambu.
+- `printer.json` now has a `type` (`prusalink`, otherwise Moonraker) and a
+  `slicer`; add `bambu` alongside, as `prusa.py` does for PrusaLink.
 
 ### Sending (Bambu LAN protocol)
 - Upload the `.gcode.3mf` over implicit FTPS, port 990, user `bblp`,

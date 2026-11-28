@@ -1,0 +1,9 @@
+{
+ "type": "prusalink",
+ "host": "prusa.local",
+ "slicer": "prusaslicer",
+ "printer_profile": "Original Prusa MK3.9S 0.4 nozzle",
+ "print_profile": "0.20mm SPEED @MK4S 0.4",
+ "filament_profile": "Prusament PLA Blend @MK4S",
+ "bed": [250, 210]
+}
