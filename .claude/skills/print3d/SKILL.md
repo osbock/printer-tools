@@ -1,6 +1,6 @@
 ---
 name: print3d
-description: Slice STL files and print them on the user's own 3D printers with the `print3d` command (OrcaSlicer to Klipper/Moonraker printers, PrusaSlicer to Prusas over PrusaLink). Use when the user asks to print, slice, send to the printer, check a printer, set up a printer, or pick a toolhead/colour for a model.
+description: Slice STL files and print them on the user's own 3D printers with the `print3d` command (OrcaSlicer to Klipper/Moonraker printers and Bambu Lab printers in LAN mode, PrusaSlicer to Prusas over PrusaLink). Use when the user asks to print, slice, send to the printer, check a printer, set up a printer, or pick a toolhead/colour for a model.
 ---
 
 # print3d: slice and print on the user's printers
@@ -16,8 +16,8 @@ and uploads to the printer. Each printer is a named profile in
 print3d list
 ```
 
-Each line gives the profile name, kind (Klipper/OrcaSlicer or
-Prusa/PrusaSlicer), address, and for Prusas whether the API key is set.
+Each line gives the profile name, kind (Klipper, Bambu (LAN) or Prusa),
+address, and for Prusas and Bambus whether the API key / access code is set.
 If the user names a printer loosely ("the Prusa", "the U1"), match it to a
 listed profile; ask if it's ambiguous. If there are none, help them add one
 (below).
@@ -27,7 +27,8 @@ listed profile; ask if it's ambiguous. If there are none, help them add one
 1. `print3d status <name>`: the printer must be ready/idle, not printing,
    paused or needing attention. On printers that report it (Snapmaker U1),
    status ends with one line per toolhead: `tool N: TYPE SUBTYPE #RRGGBB`;
-   use that to pick the toolhead with the colour the user wants. Tools are
+   use that to pick the toolhead with the colour the user wants. Bambu
+   status lists `AMS slot N: TYPE #RRGGBB` the same way. Tools are
    numbered from 1 as on the printer (tool 2 = `T1`).
 2. Starting a print moves real hardware: start one only when the user asked
    to print in this conversation. If they only said "slice" or "upload",
@@ -63,6 +64,14 @@ print3d send  <name> plate.gcode --start             # existing G-code
 - `--set key=value` overrides an OrcaSlicer process setting
   (e.g. `sparse_infill_density=30%`).
 
+### Bambu Lab (LAN mode)
+
+- `--tool N` / `--change-at Z:TOOL` pick AMS slots (numbered from 1); without
+  an AMS only tool 1 works. The printer purges itself; no `--purge-at-start`.
+- Jobs are `.gcode.3mf` projects (`slice` writes one; `send` wants one).
+- Layer heights follow the imported profile (A1 mini 0.20 mm Standard: first
+  layer 0.2 mm, so a change meant for the U1's Z 2.85 is Z 2.8 here).
+
 ### Single-tool printers (Prusa/PrusaSlicer)
 
 - No `--tool` or `--no-tower`. `--change-at Z` (no `:TOOL`) inserts an M600
@@ -79,6 +88,11 @@ print3d send  <name> plate.gcode --start             # existing G-code
   `print3d add-klipper <name> --from-file <that.gcode> --host <address>`.
   Re-run it the same way to change defaults. `--example snapmaker-u1` copies
   the bundled Snapmaker U1 profile instead.
+- Bambu Lab in LAN mode: export any job for it from OrcaSlicer (.gcode or
+  .gcode.3mf), then
+  `print3d add-bambu <name> --from-file <job> --host <address>`; the serial
+  is read from the printer. The access code goes in `access.code`, which the
+  command names; like API keys, the user puts it there, not you.
 - Prusa with PrusaLink:
   `print3d add-prusa <name> --host <address>` uses the presets selected in
   PrusaSlicer, or `--printer/--print/--filament "<preset>"`.

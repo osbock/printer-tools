@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Slice STLs and print them: OrcaSlicer's CLI to a Klipper printer (Moonraker),
-or PrusaSlicer's CLI to a Prusa (PrusaLink; see prusa.py).
+or a Bambu Lab printer in LAN mode (see bambu.py), or PrusaSlicer's CLI to
+a Prusa (PrusaLink; see prusa.py).
 
 Each printer is a profile in ~/.config/print3d/profiles/<name>/ (or under
 $PRINT3D_CONFIG), never in this repo:
 
     print3d add-klipper u1 --from-file sliced_in_orca.gcode --host 192.168.1.50
     print3d add-klipper u1 --example snapmaker-u1 --host 192.168.1.50
+    print3d add-bambu a1mini --from-file job.gcode --host 192.168.1.60
     print3d add-prusa mk4 --host prusa.local
     print3d list
     print3d status u1
@@ -32,6 +34,7 @@ import tempfile
 import urllib.parse
 import urllib.request
 
+import bambu
 import prusa
 from thumbnails import add_thumbnails
 
@@ -164,6 +167,46 @@ def fetch_config_from_printer(host, port, filename):
     return urllib.request.urlopen(req, timeout=30).read().decode("utf-8", "replace")
 
 
+def orca_values(cfg):
+    """CONFIG_BLOCK strings -> {key: str or [str]} as Orca's JSON presets have them."""
+    return {k: split_values(v) if is_vector(k, v) else v.replace("\\n", "\n")
+            for k, v in cfg.items()}
+
+
+def orca_settings_from(path):
+    """Full settings from an Orca job: a G-code (its CONFIG_BLOCK) or a .3mf
+    project (Metadata/project_settings.config)."""
+    if path.lower().endswith(".3mf"):
+        return bambu.project_settings(path)
+    return orca_values(config_block(load_gcode_text(path)))
+
+
+def write_orca_profile(profile, values):
+    """Split flattened settings into machine/process/filament presets."""
+    out = {"machine": {}, "process": {}, "filament": {}}
+    for k, v in values.items():
+        if k in ("printhost_apikey", "printhost_password", "printhost_user"):
+            continue  # never store credentials
+        t = preset_of(k)
+        if isinstance(v, list) and t == "filament":
+            v = v[:1]                    # one filament; the CLI expands it
+        out[t][k] = v
+    first = lambda v: v[0] if isinstance(v, list) else v
+    names = dict(machine=first(values.get("printer_settings_id", profile)),
+                 process=first(values.get("print_settings_id", profile)),
+                 filament=first(values.get("filament_settings_id", "filament")))
+    pdir = profile_dir(profile, must_exist=False)
+    os.makedirs(pdir, exist_ok=True)
+    for t, d in out.items():
+        d.pop("inherits", None)
+        d.update({"type": t, "name": names[t], "from": "User"})
+        with open(os.path.join(pdir, f"{t}.json"), "w") as f:
+            json.dump(d, f, indent=1, sort_keys=True)
+    print(f"profile {profile}: printer '{names['machine']}', process "
+          f"'{names['process']}', filament '{names['filament']}' "
+          f"({sum(len(d) for d in out.values())} settings)")
+
+
 def cmd_add_klipper(a):
     """Klipper/Moonraker printer sliced with OrcaSlicer."""
     pdir = profile_dir(a.profile, must_exist=False)
@@ -185,37 +228,34 @@ def cmd_add_klipper(a):
             sys.exit("give --host with --from-printer")
         text = fetch_config_from_printer(host, a.port or 7125, a.from_printer)
     elif a.from_file:
-        text = load_gcode_text(a.from_file)
+        write_orca_profile(a.profile, orca_settings_from(a.from_file))
+        save_printer(a.profile, type="moonraker", slicer="orca", host=a.host, port=a.port)
+        return report_profile(a.profile)
     else:
         sys.exit("give --from-file G-CODE (sliced by OrcaSlicer), --from-printer NAME "
                  "or --example NAME")
-    cfg = config_block(text)
-
-    out = {"machine": {}, "process": {}, "filament": {}}
-    for k, v in cfg.items():
-        if k in ("printhost_apikey", "printhost_password", "printhost_user"):
-            continue  # never store credentials
-        t = preset_of(k)
-        if is_vector(k, v):
-            vals = split_values(v)
-            if t == "filament":
-                vals = vals[:1]          # one filament; the CLI expands it
-            out[t][k] = vals
-        else:
-            out[t][k] = v.replace("\\n", "\n")
-    names = dict(machine=cfg.get("printer_settings_id", a.profile),
-                 process=cfg.get("print_settings_id", a.profile),
-                 filament=split_values(cfg.get("filament_settings_id", '"filament"'))[0])
-    os.makedirs(pdir, exist_ok=True)
-    for t, d in out.items():
-        d.pop("inherits", None)
-        d.update({"type": t, "name": names[t], "from": "User"})
-        with open(os.path.join(pdir, f"{t}.json"), "w") as f:
-            json.dump(d, f, indent=1, sort_keys=True)
+    write_orca_profile(a.profile, orca_values(config_block(text)))
     save_printer(a.profile, type="moonraker", slicer="orca", host=a.host, port=a.port)
-    print(f"profile {a.profile}: printer '{names['machine']}', process "
-          f"'{names['process']}', filament '{names['filament']}' "
-          f"({sum(len(d) for d in out.values())} settings)")
+    report_profile(a.profile)
+
+
+def cmd_add_bambu(a):
+    """Bambu Lab printer in LAN mode, sliced with OrcaSlicer."""
+    old = load_printer(a.profile, need_host=False, must_exist=False)
+    host = a.host or old.get("host")
+    if not host:
+        sys.exit("give --host with the printer's IP address (on its screen under "
+                 "the network settings)")
+    if not a.from_file and not os.path.exists(os.path.join(
+            profile_dir(a.profile, must_exist=False), "machine.json")):
+        sys.exit("give --from-file: a job sliced for this printer in OrcaSlicer, "
+                 "exported with File > Export > Export plate sliced file (.gcode.3mf) "
+                 "or Export G-code")
+    serial = a.serial or bambu.serial_of(host)
+    if a.from_file:
+        write_orca_profile(a.profile, orca_settings_from(a.from_file))
+    save_printer(a.profile, type="bambu", slicer="orca", host=host, serial=serial)
+    print(f"  printer serial {serial}")
     report_profile(a.profile)
 
 
@@ -234,6 +274,8 @@ def report_profile(name):
         print(f"  no address yet: print3d set-host {name} ADDRESS")
     elif c.get("type") == "prusalink":
         print(f"  PrusaLink API key: {prusa.key_status(name)}")
+    elif c.get("type") == "bambu":
+        print(f"  access code: {bambu.code_status(name)}")
     if where:
         print(f"  check it: print3d status {name}")
 
@@ -242,7 +284,7 @@ def cmd_list(a):
     names = list_profiles()
     if not names:
         print(f"no printers yet (looked in {PROFILES}); add one with "
-              "print3d add-klipper or print3d add-prusa")
+              "print3d add-klipper, add-bambu or add-prusa")
         return
     for n in names:
         c = load_printer(n, need_host=False)
@@ -251,11 +293,13 @@ def cmd_list(a):
         else:
             m = os.path.join(profile_dir(n), "machine.json")
             pm = json.load(open(m)).get("name", "?") if os.path.exists(m) else "no settings"
-            what = f"Klipper / OrcaSlicer: {pm}"
+            kind = "Bambu (LAN)" if c.get("type") == "bambu" else "Klipper"
+            what = f"{kind} / OrcaSlicer: {pm}"
         where = c.get("host", "no address")
-        if c.get("port") and c.get("type") != "prusalink":
+        if c.get("port") and c.get("type") not in ("prusalink", "bambu"):
             where += f":{c['port']}"
-        extra = f", key {prusa.key_status(n)}" if c.get("type") == "prusalink" else ""
+        extra = (f", key {prusa.key_status(n)}" if c.get("type") == "prusalink" else
+                 f", access code {bambu.code_status(n)}" if c.get("type") == "bambu" else "")
         print(f"{n:10s} {what}  @ {where}{extra}")
 
 
@@ -295,10 +339,37 @@ def overridden_process(proc_path, overrides):
     return tmp
 
 
+def fit_flush_matrix(proc_path, machine_path, n, td):
+    """A single-nozzle printer with an AMS (Bambu) keeps an n x n purge matrix
+    for its filament slots; Orca refuses one sized for another count, so cut
+    (or pad) it to the n slots this job loads."""
+    m = json.load(open(machine_path))
+    if len(m.get("nozzle_diameter", [0])) != 1:
+        return proc_path                 # per-nozzle matrix (e.g. U1): leave it
+    d = json.load(open(proc_path))
+    flat = d.get("flush_volumes_matrix")
+    if not isinstance(flat, list) or len(flat) == n * n:
+        return proc_path
+    old = int(round(len(flat) ** 0.5))
+    if old * old != len(flat):
+        return proc_path
+    get = lambda i, j: flat[i * old + j] if i < old and j < old else ("0" if i == j else "140")
+    d["flush_volumes_matrix"] = [get(i, j) for i in range(n) for j in range(n)]
+    vec = d.get("flush_volumes_vector", [])
+    d["flush_volumes_vector"] = (vec + ["140"] * 2 * n)[:2 * n]
+    path = os.path.join(td, "process_flush.json")
+    with open(path, "w") as f:
+        json.dump(d, f)
+    return path
+
+
 def loaded_colours(profile):
-    """Colours loaded in each toolhead, from the U1's print_task_config."""
-    if "host" not in load_printer(profile, need_host=False, must_exist=False):
+    """Colours loaded in each toolhead (the U1's print_task_config) or AMS slot."""
+    c = load_printer(profile, need_host=False, must_exist=False)
+    if "host" not in c:
         return []
+    if c.get("type") == "bambu":
+        return bambu.loaded_colours(c, profile) if bambu._find_code(profile) else []
     try:
         base = printer_cfg(profile)
         r = json.load(urllib.request.urlopen(
@@ -393,10 +464,14 @@ def report_changes(gcode_path):
         for line in f:
             if line.startswith(";Z:"):
                 z = line[3:].strip()
+            elif line.startswith("; Z_HEIGHT:"):                       # Bambu
+                z = line.split(":")[1].strip()
             elif line.startswith("SET_PRINT_STATS_INFO") and "CURRENT_LAYER=" in line:
                 layer = int(line.split("CURRENT_LAYER=")[1].split()[0])
-            elif re.match(r"^T\d+\s*$", line):
-                t = int(line[1:]) + 1
+            elif line.startswith("; layer num/total_layer_count:"):   # Bambu
+                layer = int(line.split(":")[1].split("/")[0])
+            elif re.match(r"^\s*T\d+\s*(;.*)?$", line) and int(line.split()[0][1:]) < 255:
+                t = int(line.split()[0][1:]) + 1         # (Bambu: T255, T1000 are special)
                 if z is not None and current is not None and t != current:
                     found.append((layer, z, t))   # a switch once layers have begun
                 current = t
@@ -405,8 +480,13 @@ def report_changes(gcode_path):
 
 def slice_models(profile, models, out_path, overrides=(), tool=1, changes=(), filament=None,
                  purge=False):
-    """Slice with the profile's slicer, add previews and report the result."""
+    """Slice with the profile's slicer, add previews and report the result.
+    For a Bambu printer out_path is a sliced project (.gcode.3mf)."""
     printer = load_printer(profile, need_host=False)
+    project = None
+    if printer.get("type") == "bambu":
+        project = out_path if out_path.endswith(".3mf") else out_path + ".3mf"
+        out_path = os.path.join(tempfile.mkdtemp(), "plate_1.gcode")
     if printer.get("slicer") == "prusaslicer":
         if tool != 1:
             sys.exit("this printer has one toolhead; leave out --tool")
@@ -417,21 +497,28 @@ def slice_models(profile, models, out_path, overrides=(), tool=1, changes=(), fi
                      "the filament they were imported with")
         if any(t is None for _, t in changes):
             sys.exit("--change-at wants Z:TOOL for a multi-tool printer")
-        slice_orca(profile, models, out_path, overrides, tool, changes)
+        slice_orca(profile, models, out_path, overrides, tool, changes, project)
     if purge:
         if printer.get("slicer") == "prusaslicer":
             sys.exit("--purge-at-start is for multi-tool printers")
         if not changes:
             print("note: --purge-at-start does nothing without --change-at")
         purged = purge_at_start(out_path, [t for _, t in changes])
-    added = add_thumbnails(out_path)   # the CLIs can't render their own previews
+    # the CLIs can't render G-code previews (a Bambu project has its own images)
+    added = [] if project else add_thumbnails(out_path)
     info = {}
     with open(out_path, errors="replace") as f:
         for line in f:
             m = re.match(r"^; (estimated printing time \(normal mode\)|total filament used \[g\]) = (.*)", line)
             if m:
                 info[m[1]] = m[2]
-    print(f"sliced {len(models)} model(s) -> {out_path}  "
+            m = re.search(r"; total estimated time: (.*)", line)    # Bambu header
+            if m:
+                info.setdefault("estimated printing time (normal mode)", m[1].strip())
+            m = re.match(r"^; filament used \[g\] = (.*)", line)     # Bambu: per slot
+            if m:
+                info.setdefault("total filament used [g]", f"{sum(map(float, m[1].split(','))):.2f}")
+    print(f"sliced {len(models)} model(s) -> {project or out_path}  "
           f"time {info.get('estimated printing time (normal mode)', '?')}, "
           f"{info.get('total filament used [g]', '?')} g")
     if added:
@@ -448,10 +535,13 @@ def slice_models(profile, models, out_path, overrides=(), tool=1, changes=(), fi
         if len(landed) != len(changes):
             sys.exit(f"expected {len(changes)} tool change(s) but found {len(landed)} "
                      "in the G-code; check the heights against the layer list")
+    if project:
+        bambu.replace_gcode(project, out_path)    # after the G-code edits above
+        return project
     return out_path
 
 
-def slice_orca(profile, models, out_path, overrides=(), tool=1, changes=()):
+def slice_orca(profile, models, out_path, overrides=(), tool=1, changes=(), project=None):
     """tool is the printer's 1-based toolhead number (tool 2 = T1).
     changes: [(z, tool), ...] switch toolhead at the layer printed at height z."""
     p = profile_paths(profile)
@@ -461,11 +551,14 @@ def slice_orca(profile, models, out_path, overrides=(), tool=1, changes=()):
         # model is assigned to `tool`, later layers switch per `changes`.
         n_slots = max([tool] + [t for _, t in changes])
         fils = filament_slots(profile, p["filament"], n_slots, td)
+        proc = fit_flush_matrix(proc, p["machine"], n_slots, td)
         cmd = [ORCA, "--load-settings", f"{p['machine']};{proc}",
                "--load-filaments", ";".join(fils),
                "--load-filament-ids", ",".join([str(tool)] * len(models)),
                "--arrange", "1", "--orient", "0", "--slice", "0",
                "--outputdir", td]
+        if project:
+            cmd += ["--export-3mf", "plate.gcode.3mf"]   # a bare name: it goes in td
         if changes:
             colours = [json.load(open(f))["filament_colour"][0] for f in fils]
             cmd += ["--load-custom-gcodes", changes_json(changes, colours, td)]
@@ -480,6 +573,10 @@ def slice_orca(profile, models, out_path, overrides=(), tool=1, changes=()):
         if len(produced) > 1:
             print(f"note: {len(produced)} plates; keeping plate_1 only")
         os.replace(os.path.join(td, sorted(produced)[0]), out_path)
+        if project:
+            if not os.path.exists(os.path.join(td, "plate.gcode.3mf")):
+                sys.exit("OrcaSlicer sliced but wrote no .gcode.3mf")
+            shutil.move(os.path.join(td, "plate.gcode.3mf"), project)
     return out_path
 
 
@@ -492,7 +589,8 @@ def process_overrides(a):
 
 
 def cmd_slice(a):
-    out = a.output or os.path.join(os.getcwd(), (a.name or "plate") + ".gcode")
+    ext = ".gcode.3mf" if is_bambu(a.profile) else ".gcode"
+    out = a.output or os.path.join(os.getcwd(), (a.name or "plate") + ext)
     slice_models(a.profile, a.models, out, process_overrides(a), a.tool,
                  parse_changes(a.change_at), a.filament, a.purge_at_start)
 
@@ -528,6 +626,10 @@ def save_printer(profile, **values):
 
 def is_prusalink(profile):
     return load_printer(profile, need_host=False).get("type") == "prusalink"
+
+
+def is_bambu(profile):
+    return load_printer(profile, need_host=False).get("type") == "bambu"
 
 
 def printer_cfg(profile):
@@ -591,6 +693,8 @@ def job_progress(base, s):
 def cmd_status(a):
     if is_prusalink(a.profile):
         return prusa.status(load_printer(a.profile), a.profile)
+    if is_bambu(a.profile):
+        return bambu.status(load_printer(a.profile), a.profile)
     base = printer_cfg(a.profile)
     s = get_state(base)
     ps = s["print_stats"]
@@ -624,6 +728,8 @@ def loaded_filaments(base):
 def send(profile, gcode, start):
     if is_prusalink(profile):
         return prusa.send(load_printer(profile), profile, gcode, start)
+    if is_bambu(profile):
+        return bambu.send(load_printer(profile), profile, gcode, start)
     base = printer_cfg(profile)
     if start:
         st = get_state(base)
@@ -656,9 +762,10 @@ def cmd_send(a):
 
 def cmd_print(a):
     name = a.name or os.path.splitext(os.path.basename(a.models[0]))[0]
-    out = os.path.join(tempfile.gettempdir(), f"{name}.gcode")
-    slice_models(a.profile, a.models, out, process_overrides(a), a.tool,
-                 parse_changes(a.change_at), a.filament, a.purge_at_start)
+    ext = ".gcode.3mf" if is_bambu(a.profile) else ".gcode"
+    out = os.path.join(tempfile.gettempdir(), name + ext)
+    out = slice_models(a.profile, a.models, out, process_overrides(a), a.tool,
+                       parse_changes(a.change_at), a.filament, a.purge_at_start)
     send(a.profile, out, a.start)
 
 
@@ -680,6 +787,16 @@ def main():
     s.add_argument("--host", help="printer IP address or hostname")
     s.add_argument("--port", type=int, help="Moonraker port (default 7125)")
     s.set_defaults(fn=cmd_add_klipper)
+
+    s = sub.add_parser("add-bambu",
+                       help="add (or update) a Bambu Lab printer in LAN mode, sliced with OrcaSlicer")
+    s.add_argument("profile", help="a short name for the printer, e.g. a1mini")
+    s.add_argument("--from-file", metavar="JOB",
+                   help="a job your OrcaSlicer sliced for this printer with the settings "
+                        "you want by default: a .gcode.3mf (Export plate sliced file) or .gcode")
+    s.add_argument("--host", help="printer IP address")
+    s.add_argument("--serial", help="printer serial (default: read from the printer)")
+    s.set_defaults(fn=cmd_add_bambu)
 
     s = sub.add_parser("add-prusa",
                        help="add (or update) a Prusa with PrusaLink, sliced with PrusaSlicer")
@@ -736,7 +853,8 @@ def main():
             s.add_argument("--start", action="store_true", help="start printing after upload")
         s.set_defaults(fn=fn)
 
-    s = sub.add_parser("send", help="upload a G-code (add --start to print)")
+    s = sub.add_parser("send", help="upload a G-code, or a .gcode.3mf for Bambu "
+                                    "(add --start to print)")
     s.add_argument("profile")
     s.add_argument("gcode")
     s.add_argument("--start", action="store_true")

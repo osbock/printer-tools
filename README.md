@@ -12,8 +12,9 @@ It drives the slicer you already use, with your own settings:
 |---|---|---|---|
 | Klipper with Moonraker | OrcaSlicer | Moonraker's API | Snapmaker U1 (4 toolheads) |
 | Prusa with networking | PrusaSlicer | PrusaLink's API | Prusa MK3.9S |
+| Bambu Lab in LAN mode | OrcaSlicer | FTPS + MQTT on the LAN | A1 mini |
 
-Other Klipper printers (Voron, Sovol, Creality with Klipper…) and other networked Prusas (MK4/MK4S, Core One, MINI+) should work but are untested. Bambu and OctoPrint aren't supported yet (see `TODO.md`). Developed on macOS; on Linux, point it at your slicers with `ORCA=...` / `PRUSASLICER=...`. Windows is untested.
+Other Klipper printers (Voron, Sovol, Creality with Klipper…) and other networked Prusas (MK4/MK4S, Core One, MINI+) should work but are untested. Other Bambu printers (P1, X1, A1) use the same LAN protocol and should work. OctoPrint isn't supported yet (see `TODO.md`). Developed on macOS; on Linux, point it at your slicers with `ORCA=...` / `PRUSASLICER=...`. Windows is untested.
 
 ## Quick start
 
@@ -33,6 +34,14 @@ print3d add-klipper u1 --from-file ~/Downloads/anything.gcode --host 192.168.1.5
 ```
 
 The OrcaSlicer CLI can't read Orca's packed system presets, so the profile is a full copy of the settings that G-code was sliced with (every Orca G-code ends with them). Run it again with another file to change your defaults; `--from-printer FILE.gcode` reads a file already on the printer instead. For a Snapmaker U1, `--example snapmaker-u1` copies a ready-made profile (0.20 mm Standard, Bambu PLA Basic at 220 °C).
+
+**Bambu Lab printer in LAN mode (OrcaSlicer).** Turn on LAN mode on the printer (recent firmware also needs Developer Mode before other programs may start prints). In OrcaSlicer, slice anything for it with the settings you want as defaults and export it (File > Export > Export G-code, or Export plate sliced file). Then:
+
+```bash
+print3d add-bambu a1mini --from-file ~/Downloads/anything.gcode --host 192.168.1.60
+```
+
+It reads the printer's serial number from the printer itself. Put the printer's access code (on its screen, in the network / LAN settings) in the file it names: `~/.config/print3d/profiles/a1mini/access.code`, one line.
 
 **Prusa with PrusaLink (PrusaSlicer).**
 
@@ -75,6 +84,8 @@ Tools are numbered from 1 as on the printer. `--change-at Z:TOOL` (repeatable) s
 
 On a Snapmaker U1, `status` also lists what each toolhead has loaded (`tool 2: PLA SnapSpeed #E2DEDB`), and the slice colours each filament slot to match, so previews show real colours. On the U1 a tool change adds about 1½ minutes and 0.6 g with the tower; without it the U1 still heats and purges the new nozzle with its own macro.
 
+On a Bambu printer, `--tool N` and `--change-at Z:TOOL` mean AMS slot N; the job's filament slots 1..n go to AMS slots 1..n, and `status` lists what each slot holds. The printer does the filament change and purge itself (`--purge-at-start` is U1 only). Jobs are sliced to a `.gcode.3mf` project, which is what Bambu printers print; `print3d slice` writes one too.
+
 ### Single-tool printers (PrusaSlicer)
 
 ```bash
@@ -94,6 +105,7 @@ Everything about your printers is in `~/.config/print3d/profiles/<name>/` (or un
 | `printer.json` | kind, slicer, address (`host`, `port`); for Prusas, the preset names and bed size |
 | `machine.json`, `process.json`, `filament.json` | Klipper/Orca profiles: the copied OrcaSlicer settings |
 | `api.key` | Prusa: the PrusaLink API key (or set `PRINT3D_<NAME>_API_KEY`) |
+| `access.code` | Bambu: the printer's LAN access code (or set `PRINT3D_<NAME>_ACCESS_CODE`) |
 
 `print3d set-host <name> <address>` changes an address. Edit `printer.json` to change a Prusa's default presets, or re-run `add-prusa`. Credentials found in an Orca G-code (`printhost_apikey` etc.) are never copied.
 
@@ -104,6 +116,7 @@ Slicers are found at `/Applications/OrcaSlicer.app` and `/Applications/Original 
 - **OrcaSlicer** (`print3d.py`): the CLI loads the copied settings, arranges the models and slices; per-layer tool changes go in through `--load-custom-gcodes`. `orca_vector_keys.json` lists which settings Orca stores as lists (from `OrcaSlicer --export-settings`, 2.5.2); regenerate it if a future Orca complains about a setting's format.
 - **PrusaSlicer** (`prusa.py`): the CLI slices with the named presets from your PrusaSlicer folder. PrusaSlicer 2.9's CLI crashes on `--merge` and doesn't arrange, so `print3d` lays the parts out itself (rows by bounding box, 4 mm apart, 8 mm from the edges, centred) and hands over one 3MF. Output is plain-text G-code, which Prusa firmware prints as well as `.bgcode`.
 - **Previews** (`thumbnails.py`): neither CLI renders thumbnails, so `print3d` draws a top view of the toolpaths, coloured by filament and shaded by height, in the sizes and format the printer profile asks for (PNG blocks for Orca/Klipper; QOI and PNG for Prusa).
+- **Bambu** (`bambu.py`): Orca's CLI slices with the copied settings and writes a sliced project (`--export-3mf`); edited G-code (tool changes) goes back into it with a new checksum. On a single-nozzle printer with an AMS, the purge matrix is cut to the slots the job uses. The project is uploaded over implicit FTPS (port 990, user `bblp`, the access code as password, done with curl, which gets the login on stdin) and started with an MQTT `project_file` command over TLS port 8883; status is the printer's MQTT `pushall` report. The MQTT client is a few dozen lines of standard library. The printer's certificate is signed by Bambu's own CA, so it isn't verified, but its common name (the serial) is checked.
 - **Sending**: Moonraker's file upload (with `print=true` to start). PrusaLink: `PUT /api/v1/files/<storage>/<name>` to upload, then `POST` on the file to start; a file of the same name is deleted first, since the MK3.9S refuses to overwrite.
 
 Only the Python standard library is needed, plus Pillow for previews and `curl` for Moonraker uploads.
