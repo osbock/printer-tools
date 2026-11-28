@@ -2,7 +2,7 @@
 
 ## Bambu Lab X1C support (waiting on LAN-only mode)
 
-Status (2026-11-27): not started. Kevin is considering switching the X1C to
+Status (2026-11-27): not started. The owner is considering switching the X1C to
 LAN-only mode; nothing should be built until he says it is set up.
 
 The X1C does not run Moonraker, so `print3d` can slice for it but not send.
@@ -30,10 +30,10 @@ The X1C does not run Moonraker, so `print3d` can slice for it but not send.
   Developer Mode on** (otherwise Bambu Connect/cloud is required). That gives up
   cloud features such as Bambu Handy remote viewing.
 - The access code is a credential: keep it in a git-ignored local file
-  (e.g. `profiles/x1c/secrets.json`), entered by Kevin, never committed.
+  (in `~/.config/print3d/`, like the PrusaLink key), entered by the user, never committed.
 - Toolhead equivalent is AMS slot selection (the `ams_mapping` field in the
   `project_file` command); map `--tool N` to an AMS slot.
 
 ### Fallback that needs no firmware change
-`print3d slice x1c ...` writes the `.gcode.3mf`; Kevin sends it from Bambu
+`print3d slice x1c ...` writes the `.gcode.3mf`; the user sends it from Bambu
 Studio/Orca or copies it to the SD card.

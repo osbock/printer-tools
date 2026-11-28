@@ -3,15 +3,16 @@
 A PrusaSlicer profile names presets from your PrusaSlicer settings folder, so
 the CLI slices with exactly what the GUI has.  profiles/<name>/printer.json:
 
-    {"type": "prusalink", "host": "prusa.local", "slicer": "prusaslicer",
+    {"type": "prusalink", "slicer": "prusaslicer",
      "printer_profile": "Original Prusa MK3.9S 0.4 nozzle",
      "print_profile": "0.20mm SPEED @MK4S 0.4",
      "filament_profile": "Prusament PLA Blend @MK4S",
      "bed": [250, 210]}
 
-The PrusaLink API key is read from the environment variable
-PRINT3D_<NAME>_API_KEY, or from ~/.config/print3d/<name>.key (one line).
-It is never stored in this repo.
+The printer's address is in ~/.config/print3d/printers.json (print3d
+set-host NAME ADDRESS), and the PrusaLink API key in the environment variable
+PRINT3D_<NAME>_API_KEY or ~/.config/print3d/<name>.key (one line).  Neither
+is stored in this repo.
 
 PrusaSlicer 2.9's CLI can't merge or arrange several models (--merge crashes),
 so the models are laid out here and handed over as one 3MF.  The CLI writes no
@@ -198,7 +199,8 @@ def slice_models(printer, models, out_path, overrides=(), filament=None):
 # ---- PrusaLink --------------------------------------------------------------
 def api_key(profile):
     key = os.environ.get(f"PRINT3D_{profile.upper()}_API_KEY")
-    path = os.path.expanduser(f"~/.config/print3d/{profile}.key")
+    conf = os.path.expanduser(os.environ.get("PRINT3D_CONFIG", "~/.config/print3d"))
+    path = os.path.join(conf, f"{profile}.key")
     if not key and os.path.exists(path):
         key = open(path).read().strip()
     if not key:

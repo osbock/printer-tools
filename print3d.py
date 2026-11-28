@@ -17,7 +17,10 @@ presets.
     ./print3d.py print u1 a.stl b.stl --name snowflakes --start
 
 Each profile lives in profiles/<name>/: machine.json, process.json,
-filament.json and printer.json ({"host": "...", "port": 7125}).
+filament.json and printer.json (shareable: no addresses).  Where each printer
+is on your network lives outside the repo, in ~/.config/print3d/printers.json
+({"u1": {"host": "192.168.1.50", "port": 7125}}); set it with
+    ./print3d.py set-host u1 192.168.1.50
 Only the Python standard library is used; curl does the upload.
 """
 import argparse
@@ -36,6 +39,9 @@ from thumbnails import add_thumbnails
 HERE = os.path.dirname(os.path.realpath(__file__))  # follows the ~/.local/bin symlink
 PROFILES = os.path.join(HERE, "profiles")
 ORCA = os.environ.get("ORCA", "/Applications/OrcaSlicer.app/Contents/MacOS/OrcaSlicer")
+CONFIG_DIR = os.path.expanduser(os.environ.get("PRINT3D_CONFIG", "~/.config/print3d"))
+LOCAL_FILE = os.path.join(CONFIG_DIR, "printers.json")
+LOCAL_KEYS = ("host", "port", "datadir")   # per-machine, kept out of the repo
 
 # keys that belong to the printer (machine) preset; everything else that is not
 # a filament key goes to the process preset.
@@ -165,13 +171,13 @@ def cmd_import(a):
     pfile = os.path.join(pdir, "printer.json")
     printer = json.load(open(pfile)) if os.path.exists(pfile) else {}
     if a.host:
-        printer["host"] = a.host
-    printer.setdefault("port", 7125)
+        set_local(a.profile, host=a.host)
 
     if a.from_printer:
-        if "host" not in printer:
-            sys.exit("give --host the first time")
-        text = fetch_config_from_printer(printer["host"], printer["port"], a.from_printer)
+        where = local_printers().get(a.profile, {})
+        if "host" not in where:
+            sys.exit(f"give --host the first time (or: print3d set-host {a.profile} ADDRESS)")
+        text = fetch_config_from_printer(where["host"], where.get("port", 7125), a.from_printer)
     else:
         text = load_gcode_text(a.from_file)
     cfg = config_block(text)
@@ -196,6 +202,8 @@ def cmd_import(a):
         d.update({"type": t, "name": names[t], "from": "User"})
         with open(os.path.join(pdir, f"{t}.json"), "w") as f:
             json.dump(d, f, indent=1, sort_keys=True)
+    for k in LOCAL_KEYS:
+        printer.pop(k, None)
     with open(pfile, "w") as f:
         json.dump(printer, f, indent=1)
     print(f"profile {a.profile}: printer '{names['machine']}', process "
@@ -227,6 +235,8 @@ def overridden_process(proc_path, overrides):
 
 def loaded_colours(profile):
     """Colours loaded in each toolhead, from the U1's print_task_config."""
+    if "host" not in load_printer(profile, need_host=False):
+        return []
     try:
         base = printer_cfg(profile)
         r = json.load(urllib.request.urlopen(
@@ -298,7 +308,7 @@ def report_changes(gcode_path):
 
 def slice_models(profile, models, out_path, overrides=(), tool=1, changes=(), filament=None):
     """Slice with the profile's slicer, add previews and report the result."""
-    printer = load_printer(profile)
+    printer = load_printer(profile, need_host=False)
     if printer.get("slicer") == "prusaslicer":
         if tool != 1:
             sys.exit("this printer has one toolhead; leave out --tool")
@@ -370,7 +380,7 @@ def slice_orca(profile, models, out_path, overrides=(), tool=1, changes=()):
 def process_overrides(a):
     """--set values plus the shortcut flags."""
     sets = list(a.set)
-    if a.no_tower and load_printer(a.profile).get("slicer") != "prusaslicer":
+    if a.no_tower and load_printer(a.profile, need_host=False).get("slicer") != "prusaslicer":
         sets.append("enable_prime_tower=0")
     return sets
 
@@ -382,15 +392,39 @@ def cmd_slice(a):
 
 
 # ---- printer ---------------------------------------------------------------
-def load_printer(profile):
+def local_printers():
+    if not os.path.exists(LOCAL_FILE):
+        return {}
+    with open(LOCAL_FILE) as f:
+        return json.load(f)
+
+
+def set_local(profile, **values):
+    d = local_printers()
+    d.setdefault(profile, {}).update({k: v for k, v in values.items() if v is not None})
+    os.makedirs(CONFIG_DIR, exist_ok=True)
+    with open(LOCAL_FILE, "w") as f:
+        json.dump(d, f, indent=1)
+    return d[profile]
+
+
+def load_printer(profile, need_host=True):
+    """The repo's printer.json for this profile, plus this machine's address
+    for it from ~/.config/print3d/printers.json."""
     pfile = os.path.join(PROFILES, profile, "printer.json")
     if not os.path.exists(pfile):
-        sys.exit(f"no printer.json for profile '{profile}'")
-    return json.load(open(pfile))
+        sys.exit(f"no profile '{profile}' (profiles/{profile}/printer.json)")
+    with open(pfile) as f:
+        c = json.load(f)
+    c.update(local_printers().get(profile, {}))
+    if need_host and "host" not in c:
+        sys.exit(f"don't know where '{profile}' is on your network: "
+                 f"print3d set-host {profile} ADDRESS  (saved in {LOCAL_FILE})")
+    return c
 
 
 def is_prusalink(profile):
-    return load_printer(profile).get("type") == "prusalink"
+    return load_printer(profile, need_host=False).get("type") == "prusalink"
 
 
 def printer_cfg(profile):
@@ -465,6 +499,23 @@ def cmd_status(a):
     temps = "  ".join(f"tool {i + 1} {s[k]['temperature']:.0f}/{s[k]['target']:.0f}C"
                       for i, k in enumerate(tools))
     print(f"{temps}  bed {s['heater_bed']['temperature']:.0f}/{s['heater_bed']['target']:.0f}C")
+    for line in loaded_filaments(base):
+        print(line)
+
+
+def loaded_filaments(base):
+    """'tool N: TYPE SUBTYPE #RRGGBB' per toolhead, where the printer reports
+    it (the Snapmaker U1's print_task_config); nothing on other printers."""
+    try:
+        r = json.load(urllib.request.urlopen(
+            f"{base}/printer/objects/query?print_task_config", timeout=5))
+        c = r["result"]["status"]["print_task_config"]
+        return [f"tool {i + 1}: {t} {st} #{rgba[:6]}".replace("  ", " ")
+                for i, (t, st, rgba) in enumerate(zip(c["filament_type"],
+                                                      c["filament_sub_type"],
+                                                      c["filament_color_rgba"]))]
+    except Exception:
+        return []
 
 
 def send(profile, gcode, start):
@@ -488,6 +539,11 @@ def send(profile, gcode, start):
     res = json.loads(r.stdout)
     path = res.get("item", {}).get("path", os.path.basename(gcode))
     print(f"uploaded {path}" + ("  -> print started" if res.get("print_started") else ""))
+
+
+def cmd_set_host(a):
+    c = set_local(a.profile, host=a.host, port=a.port)
+    print(f"{a.profile}: {c}  (in {LOCAL_FILE})")
 
 
 def cmd_send(a):
@@ -514,6 +570,13 @@ def main():
     g.add_argument("--from-printer", metavar="GCODE_NAME")
     s.add_argument("--host", help="printer address (stored in printer.json)")
     s.set_defaults(fn=cmd_import)
+
+    s = sub.add_parser("set-host", help="save where a printer is on your network "
+                                       "(outside the repo)")
+    s.add_argument("profile")
+    s.add_argument("host", help="IP address or hostname")
+    s.add_argument("--port", type=int, help="Moonraker port (default 7125)")
+    s.set_defaults(fn=cmd_set_host)
 
     s = sub.add_parser("status", help="show printer state")
     s.add_argument("profile")

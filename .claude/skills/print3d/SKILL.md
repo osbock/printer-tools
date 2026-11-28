@@ -1,6 +1,6 @@
 ---
 name: print3d
-description: Slice STL files and print them on Kevin's Snapmaker U1 (OrcaSlicer, Klipper/Moonraker) or Prusa MK3.9S "markey" (PrusaSlicer, PrusaLink) with the `print3d` command. Use when the user asks to print, slice, send to the printer, check the printer, or pick a toolhead/colour for a model.
+description: Slice STL files and print them on the user's Snapmaker U1 (OrcaSlicer, Klipper/Moonraker) or Prusa MK3.9S "markey" (PrusaSlicer, PrusaLink) with the `print3d` command. Use when the user asks to print, slice, send to the printer, check the printer, or pick a toolhead/colour for a model.
 ---
 
 # print3d: slice and print on the Snapmaker U1
@@ -8,7 +8,8 @@ description: Slice STL files and print them on Kevin's Snapmaker U1 (OrcaSlicer,
 `print3d` (on PATH via `~/.local/bin/print3d`, source in the printer-tools repo:
 `~/github/printer-tools/print3d.py`, README alongside) slices with the
 OrcaSlicer CLI using a profile copied from a real GUI print, then uploads to the
-printer's Moonraker API at the address in `profiles/u1/printer.json`.
+printer's Moonraker API. Printer addresses are in `~/.config/print3d/printers.json`
+(outside the repo; `print3d set-host <profile> <address>` sets one).
 
 ## Before printing
 
@@ -16,10 +17,7 @@ printer's Moonraker API at the address in `profiles/u1/printer.json`.
    `printing`/`paused`.
 2. Find which toolhead has the colour the user wants:
 
-   ```bash
-   curl -s 'http://192.168.1.50:7125/printer/objects/query?print_task_config' \
-     | python3 -c "import json,sys; c=json.load(sys.stdin)['result']['status']['print_task_config']; [print(f'tool {i+1}: {t} {s} #{r[:6]}') for i,(t,s,r) in enumerate(zip(c['filament_type'],c['filament_sub_type'],c['filament_color_rgba']))]"
-   ```
+   `print3d status u1` ends with one line per toolhead: `tool N: TYPE SUBTYPE #RRGGBB`.
 
    Tools are numbered 1–4 as on the printer (tool 2 = `T1`).
 3. Starting a print moves real hardware: start one only when the user asked
@@ -54,7 +52,7 @@ print3d print u1 cap.stl --tool 3 --change-at 2.85:2   # start red (tool 3), whi
 
 Same commands with `markey` instead of `u1`. It slices with the PrusaSlicer CLI
 using the presets named in `profiles/markey/printer.json` and sends through
-PrusaLink at prusa.local.
+PrusaLink.
 
 - One toolhead: no `--tool`, no `--no-tower`. `--change-at Z` (no `:TOOL`)
   inserts an M600 filament change; the printer pauses for the user to swap
@@ -64,4 +62,4 @@ PrusaLink at prusa.local.
   `"Generic PLA Silk @MK4S"`; `--set` takes PrusaSlicer setting names.
 - `status`/`send` need the PrusaLink API key in `~/.config/print3d/markey.key`
   or `PRINT3D_MARKEY_API_KEY`. Don't read or copy the key yourself (not from
-  PrusaSlicer's settings either); if it's missing, ask Kevin to add it.
+  PrusaSlicer's settings either); if it's missing, ask the user to add it.

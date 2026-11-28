@@ -4,10 +4,29 @@ Local 3D-printing tools. `print3d.py` slices STLs and sends the G-code to a prin
 
 | Profile | Printer | Slicer | Sends through |
 |---|---|---|---|
-| `u1` | Snapmaker U1 (4 toolheads) | OrcaSlicer CLI | Moonraker at 192.168.1.50:7125 |
-| `markey` | Prusa MK3.9S | PrusaSlicer CLI | PrusaLink at prusa.local |
+| `u1` | Snapmaker U1 (4 toolheads) | OrcaSlicer CLI | Moonraker |
+| `markey` | Prusa MK3.9S | PrusaSlicer CLI | PrusaLink |
 
 The commands are the same for both; see [Prusa (PrusaSlicer + PrusaLink)](#prusa-prusaslicer--prusalink) for what differs.
+
+## Your printers' addresses and keys (kept outside the repo)
+
+The repo holds only shareable slicer settings. Where each printer is on your network, and any API key, live in `~/.config/print3d/` (or the folder in `PRINT3D_CONFIG`):
+
+```bash
+./print3d.py set-host u1 192.168.1.50            # Moonraker; --port if not 7125
+./print3d.py set-host markey prusa.local         # PrusaLink
+```
+
+That writes `~/.config/print3d/printers.json`:
+
+```json
+{"u1": {"host": "192.168.1.50", "port": 7125}, "markey": {"host": "prusa.local"}}
+```
+
+A PrusaLink API key goes in `~/.config/print3d/<profile>.key` (one line), or in `PRINT3D_<PROFILE>_API_KEY`. Slicing works without any of this; `status` and `send` say what's missing.
+
+To use these tools with your own printers, clone the repo, make a profile for each printer (below), and set its address.
 
 ```bash
 ./print3d.py status u1                                   # idle? temps, progress, time left
@@ -68,7 +87,7 @@ The OrcaSlicer CLI can't render its 3D view, so its G-code has no preview images
 `profiles/markey/printer.json` has no copied settings. It names presets from your PrusaSlicer settings folder (`~/Library/Application Support/PrusaSlicer`), so the CLI slices with exactly what the GUI has, user presets included:
 
 ```json
-{"type": "prusalink", "host": "prusa.local", "slicer": "prusaslicer",
+{"type": "prusalink", "slicer": "prusaslicer",
  "printer_profile": "Original Prusa MK3.9S 0.4 nozzle",
  "print_profile": "0.20mm SPEED @MK4S 0.4",
  "filament_profile": "Prusament PLA Blend @MK4S",
@@ -90,4 +109,4 @@ What differs from the U1:
 - **Colour change.** One toolhead, so `--change-at Z` (no `:TOOL`) inserts an `M600` filament change at the start of the layer printed at Z. The printer stops and asks for the new filament. The height must be a layer's exact Z (layers are 0.2 mm from 0.2 on the default profile); otherwise it names the nearest.
 - **G-code.** Plain text `.gcode` (`--binary-gcode=0`), which Prusa firmware prints as well as `.bgcode`.
 - **Previews.** Added like on the U1, in Prusa's format: `16x16`, `313x173` and `480x240` as QOI, `380x285` as PNG (the sizes the printer profile asks for).
-- **Sending.** PrusaLink's API (`/api/v1/status`, `/api/v1/job`, `PUT /api/v1/files/<storage>/<name>` to upload, then `POST` on the file to start it; the MK3.9S answers 500 to an upload over an existing file, so a file of the same name is deleted first, unless it is the one printing). It needs the printer's API key, kept outside the repo: put it in `~/.config/print3d/markey.key` (one line), or set `PRINT3D_MARKEY_API_KEY`. The key is on the printer under Settings > Network > PrusaLink. `--start` refuses if the printer is printing, paused, busy or needs attention.
+- **Sending.** PrusaLink's API (`/api/v1/status`, `/api/v1/job`, `PUT /api/v1/files/<storage>/<name>` to upload, then `POST` on the file to start it; the MK3.9S answers 500 to an upload over an existing file, so a file of the same name is deleted first, unless it is the one printing). It needs the printer's API key, kept outside the repo: put it in `~/.config/print3d/markey.key` (one line), or set `PRINT3D_MARKEY_API_KEY`; the address comes from `print3d set-host markey <address>`. The key is on the printer under Settings > Network > PrusaLink. `--start` refuses if the printer is printing, paused, busy or needs attention.
