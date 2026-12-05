@@ -61,6 +61,10 @@ print3d send  <name> plate.gcode --start             # existing G-code
 - `--purge-at-start` (Snapmaker U1) pre-extrudes every tool the job switches
   to during the start G-code, so freshly loaded filament reaches the nozzle;
   use it with `--no-tower`. Check the "pre-extrudes tool N at the start" line.
+- A `.3mf` model with parts already set to filaments (a two-colour model
+  with the colours side by side) prints each part with the toolhead its
+  filament number names: leave out `--tool` and check the "3MF parts use
+  tool N" line. With a 3MF in the job, STLs print with tool 1.
 - `--set key=value` overrides an OrcaSlicer process setting
   (e.g. `sparse_infill_density=30%`).
 

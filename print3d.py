@@ -33,6 +33,7 @@ import sys
 import tempfile
 import urllib.parse
 import urllib.request
+import zipfile
 
 import bambu
 import prusa
@@ -396,6 +397,18 @@ def filament_slots(profile, fil_path, tool, td):
     return paths
 
 
+def threemf_tools(path):
+    """Filaments (1-based) a 3MF's objects and parts are set to, from the
+    Orca/Bambu Metadata/model_settings.config; {1} if it sets none."""
+    try:
+        with zipfile.ZipFile(path) as z:
+            cfg = z.read("Metadata/model_settings.config").decode("utf-8", "replace")
+    except (KeyError, zipfile.BadZipFile):
+        return {1}
+    tools = {int(t) for t in re.findall(r'key="extruder"\s+value="(\d+)"', cfg)}
+    return tools or {1}
+
+
 def parse_changes(specs):
     """["2.85:2", ...] -> [(2.85, 2), ...] sorted by height."""
     out = []
@@ -546,17 +559,30 @@ def slice_orca(profile, models, out_path, overrides=(), tool=1, changes=(), proj
     changes: [(z, tool), ...] switch toolhead at the layer printed at height z."""
     p = profile_paths(profile)
     proc = overridden_process(p["process"], overrides)
+    # A 3MF keeps the filaments set on its objects and parts (a two-colour
+    # model), but Orca's CLI refuses a 3MF together with --load-filament-ids,
+    # so with any 3MF in the job nothing is assigned and STLs get filament 1.
+    mf3 = [m for m in models if m.lower().endswith(".3mf")]
+    mf3_tools = set().union(*(threemf_tools(m) for m in mf3)) if mf3 else set()
+    if mf3:
+        if tool != 1 and len(mf3) < len(models):
+            sys.exit("with a 3MF in the job, STLs print with tool 1: leave out --tool, "
+                     "or slice the 3MF on its own")
+        if tool != 1:
+            print(f"note: a 3MF keeps its own filaments; --tool {tool} is ignored")
+        print("  3MF parts use tool " + ", ".join(map(str, sorted(mf3_tools))))
     with tempfile.TemporaryDirectory() as td:
         # one filament slot per toolhead up to the highest one used; every
         # model is assigned to `tool`, later layers switch per `changes`.
-        n_slots = max([tool] + [t for _, t in changes])
+        n_slots = max([tool] + [t for _, t in changes] + list(mf3_tools))
         fils = filament_slots(profile, p["filament"], n_slots, td)
         proc = fit_flush_matrix(proc, p["machine"], n_slots, td)
         cmd = [ORCA, "--load-settings", f"{p['machine']};{proc}",
                "--load-filaments", ";".join(fils),
-               "--load-filament-ids", ",".join([str(tool)] * len(models)),
                "--arrange", "1", "--orient", "0", "--slice", "0",
                "--outputdir", td]
+        if not mf3:
+            cmd += ["--load-filament-ids", ",".join([str(tool)] * len(models))]
         if project:
             cmd += ["--export-3mf", "plate.gcode.3mf"]   # a bare name: it goes in td
         if changes:
