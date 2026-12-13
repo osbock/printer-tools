@@ -12,6 +12,7 @@ $PRINT3D_CONFIG), never in this repo:
     print3d add-prusa mk4 --host prusa.local
     print3d list
     print3d status u1
+    print3d snapshot u1                                 # save a camera picture
     print3d slice u1 a.stl b.stl -o plate.gcode         # arrange + slice
     print3d print u1 a.stl b.stl --name job --start     # slice, upload, print
     print3d send  u1 plate.gcode --start                # upload an existing G-code
@@ -21,7 +22,8 @@ for a real print, taken from the CONFIG_BLOCK at the end of its G-code, so the
 CLI slices exactly like the GUI did.  A Prusa profile names presets from your
 PrusaSlicer settings folder.  printer.json in the profile holds the printer's
 kind and address; a PrusaLink API key goes in api.key next to it.
-Only the Python standard library is needed (Pillow for previews); curl uploads.
+Only the Python standard library is needed (Pillow for previews); curl uploads;
+ffmpeg reads Bambu X1/H2 cameras (print3d snapshot).
 """
 import argparse
 import json
@@ -36,6 +38,7 @@ import urllib.request
 import zipfile
 
 import bambu
+import camera
 import prusa
 from thumbnails import add_thumbnails
 
@@ -722,6 +725,16 @@ def job_progress(base, s):
 
 
 def cmd_status(a):
+    _status(a)
+    if a.snapshot:
+        print(f"snapshot: {camera.save(load_printer(a.profile), a.profile)}")
+
+
+def cmd_snapshot(a):
+    print(camera.save(load_printer(a.profile), a.profile, a.output))
+
+
+def _status(a):
     if is_prusalink(a.profile):
         return prusa.status(load_printer(a.profile), a.profile)
     if is_bambu(a.profile):
@@ -851,7 +864,17 @@ def main():
 
     s = sub.add_parser("status", help="show printer state")
     s.add_argument("profile")
+    s.add_argument("--snapshot", action="store_true",
+                   help="also save a camera picture and print its path")
     s.set_defaults(fn=cmd_status)
+
+    s = sub.add_parser("snapshot", help="save one picture from the printer's camera "
+                                        "and print its path")
+    s.add_argument("profile")
+    s.add_argument("-o", "--output", metavar="FILE.jpg",
+                   help="where to save it (default ~/.cache/print3d/snapshots/"
+                        "<profile>-<time>.jpg)")
+    s.set_defaults(fn=cmd_snapshot)
 
     for nm, fn, hlp in (("slice", cmd_slice, "slice models to a G-code file"),
                         ("print", cmd_print, "slice and upload (add --start to print)")):

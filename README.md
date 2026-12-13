@@ -62,6 +62,8 @@ print3d status mk4
 
 ```bash
 print3d status u1                                  # ready? temperatures, progress, time left
+print3d status u1 --snapshot                       # ... and save a camera picture
+print3d snapshot u1 -o u1.jpg                      # one picture from the printer's camera
 print3d slice u1 a.stl b.stl -o plate.gcode        # lay out on one plate and slice
 print3d print u1 a.stl b.stl --name job            # slice and upload, don't start
 print3d print u1 a.stl b.stl --name job --start    # slice, upload and print
@@ -90,6 +92,16 @@ A model can also be a 3MF whose parts are already set to filaments, such as a tw
 On a Snapmaker U1, `status` also lists what each toolhead has loaded (`tool 2: PLA SnapSpeed #E2DEDB`), and the slice colours each filament slot to match, so previews show real colours. On the U1 a tool change adds about 1½ minutes and 0.6 g with the tower; without it the U1 still heats and purges the new nozzle with its own macro.
 
 On a Bambu printer, `--tool N` and `--change-at Z:TOOL` mean AMS slot N; the job's filament slots 1..n go to AMS slots 1..n, and `status` lists what each slot holds. The printer does the filament change and purge itself (`--purge-at-start` is U1 only). Jobs are sliced to a `.gcode.3mf` project, which is what Bambu printers print; `print3d slice` writes one too.
+
+### Camera snapshots
+
+`print3d snapshot NAME` saves one JPEG from the printer's camera and prints its path (default `~/.cache/print3d/snapshots/NAME-TIME.jpg`, or `-o FILE.jpg`); `status --snapshot` does the same after the status. Claude Code uses it to look at a print.
+
+- **Klipper/Moonraker:** the first webcam Moonraker lists (iframe entries skipped), fetched from the printer's web server on port 80, with the webcam's rotation and flips applied. If the web interface is on another port, add `"web_port": 8080` to `printer.json`.
+- **Bambu A1 / P1:** the JPEG camera on TLS port 6000. It serves **one viewer at a time**, so it can fail while printvoyant or Bambu's app is watching.
+- **Bambu X1 / H2:** the RTSPS stream on port 322, read with `ffmpeg` (`brew install ffmpeg`). Turn on **LAN Mode Liveview** on the printer. The access code reaches ffmpeg in a temporary file, not on its command line.
+- The kind is guessed from the serial number; `"camera": "jpeg6000"` or `"camera": "rtsps"` in `printer.json` overrides it.
+- **PrusaLink** printers have no camera.
 
 ### Single-tool printers (PrusaSlicer)
 

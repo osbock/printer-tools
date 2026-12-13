@@ -35,6 +35,23 @@ listed profile; ask if it's ambiguous. If there are none, help them add one
    leave off `--start`. If a previous job finished, the plate may still be
    full: ask whether it's clear before `--start`.
 
+## Looking at a print (camera)
+
+When the user asks how a print is going, whether it's done, or to see the
+printer, take a picture and look at it:
+
+```bash
+print3d status <name> --snapshot      # status, then "snapshot: /path.jpg"
+print3d snapshot <name> [-o file.jpg] # just the picture; prints its path
+```
+
+Open the JPEG with the Read tool and describe what you see (progress,
+spaghetti, a part off the plate, an empty or full plate), and show it to the
+user if they want to see it. Klipper printers use Moonraker's webcam; Bambu
+A1/P1 use the port-6000 camera (one viewer at a time, so it can fail while
+Bambu Handy or printvoyant is watching); Bambu X1/H2 use RTSPS via ffmpeg
+and need "LAN Mode Liveview" on. Prusas over PrusaLink have no camera.
+
 ## Commands
 
 ```bash
