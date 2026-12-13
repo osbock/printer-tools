@@ -95,9 +95,18 @@ On a Bambu printer, `--tool N` and `--change-at Z:TOOL` mean AMS slot N; the job
 
 ### Camera snapshots
 
-`print3d snapshot NAME` saves one JPEG from the printer's camera and prints its path (default `~/.cache/print3d/snapshots/NAME-TIME.jpg`, or `-o FILE.jpg`); `status --snapshot` does the same after the status. Claude Code uses it to look at a print.
+`print3d snapshot NAME` saves one JPEG from the printer's camera and prints its path (default `~/.cache/print3d/snapshots/NAME-TIME.jpg`, or `-o FILE.jpg`). With more than one camera, `--camera CAM` picks one and `--all` takes a picture from each (`CAM: path` per line). `status --snapshot` takes one from every camera after the status. Claude Code uses it to look at a print, or at the plate to see whether it's clear.
 
-- **Klipper/Moonraker:** the first webcam Moonraker lists (iframe entries skipped), fetched from the printer's web server on port 80, with the webcam's rotation and flips applied. If the web interface is on another port, add `"web_port": 8080` to `printer.json`.
+- **Klipper/Moonraker:** the webcams Moonraker lists (iframe entries skipped), the first by default, fetched from the printer's web server on port 80, with each webcam's rotation and flips applied. If the web interface is on another port, add `"web_port": 8080` to `printer.json`.
+- **An extra RTSP camera on a Klipper printer** (a Wyze with Thingino firmware, say): add it to Moonraker's webcam list with its `rtsp://` stream URL and no snapshot URL, e.g. in `moonraker.conf`:
+
+  ```ini
+  [webcam plate]
+  service: rtsp
+  stream_url: rtsp://wyze-cam.local:554/ch0
+  ```
+
+  or with `curl -X POST http://PRINTER:7125/server/webcams/item -H 'Content-Type: application/json' -d '{"name": "plate", "service": "rtsp", "stream_url": "rtsp://wyze-cam.local:554/ch0"}'`. Leave the login out of the URL: Moonraker shows its webcam list to anyone on your network. Put it in `~/.config/print3d/profiles/NAME/camera-plate.auth` as one `user:password` line instead. print3d reads it with `ffmpeg`. (Fluidd and Mainsail can't play RTSP in a browser, so they show nothing for it.)
 - **Bambu A1 / P1:** the JPEG camera on TLS port 6000. It serves **one viewer at a time**, so it can fail while printvoyant or Bambu's app is watching.
 - **Bambu X1 / H2:** the RTSPS stream on port 322, read with `ffmpeg` (`brew install ffmpeg`). Turn on **LAN Mode Liveview** on the printer. The access code reaches ffmpeg in a temporary file, not on its command line.
 - The kind is guessed from the serial number; `"camera": "jpeg6000"` or `"camera": "rtsps"` in `printer.json` overrides it.

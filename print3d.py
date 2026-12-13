@@ -727,11 +727,19 @@ def job_progress(base, s):
 def cmd_status(a):
     _status(a)
     if a.snapshot:
-        print(f"snapshot: {camera.save(load_printer(a.profile), a.profile)}")
+        for name, path, err in camera.save(load_printer(a.profile), a.profile, every=True):
+            print(f"snapshot {name}: {path}" if path else f"snapshot {name}: failed: {err}")
 
 
 def cmd_snapshot(a):
-    print(camera.save(load_printer(a.profile), a.profile, a.output))
+    shots = camera.save(load_printer(a.profile), a.profile, a.output, a.camera, a.all)
+    for name, path, err in shots:
+        if len(shots) == 1 and path:
+            print(path)
+        else:
+            print(f"{name}: {path}" if path else f"{name}: failed: {err}")
+    if not any(p for _, p, _ in shots):
+        sys.exit(1)
 
 
 def _status(a):
@@ -865,7 +873,7 @@ def main():
     s = sub.add_parser("status", help="show printer state")
     s.add_argument("profile")
     s.add_argument("--snapshot", action="store_true",
-                   help="also save a camera picture and print its path")
+                   help="also save a picture from each camera and print their paths")
     s.set_defaults(fn=cmd_status)
 
     s = sub.add_parser("snapshot", help="save one picture from the printer's camera "
@@ -873,7 +881,11 @@ def main():
     s.add_argument("profile")
     s.add_argument("-o", "--output", metavar="FILE.jpg",
                    help="where to save it (default ~/.cache/print3d/snapshots/"
-                        "<profile>-<time>.jpg)")
+                        "<profile>-<time>.jpg; with several cameras the camera's "
+                        "name goes before .jpg)")
+    s.add_argument("--camera", metavar="NAME",
+                   help="which camera (default: the first; a Moonraker webcam name)")
+    s.add_argument("--all", action="store_true", help="a picture from every camera")
     s.set_defaults(fn=cmd_snapshot)
 
     for nm, fn, hlp in (("slice", cmd_slice, "slice models to a G-code file"),

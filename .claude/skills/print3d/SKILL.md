@@ -41,16 +41,27 @@ When the user asks how a print is going, whether it's done, or to see the
 printer, take a picture and look at it:
 
 ```bash
-print3d status <name> --snapshot      # status, then "snapshot: /path.jpg"
-print3d snapshot <name> [-o file.jpg] # just the picture; prints its path
+print3d status <name> --snapshot      # status, then "snapshot CAM: /path.jpg" per camera
+print3d snapshot <name> [-o file.jpg] # the first camera; prints its path
+print3d snapshot <name> --camera CAM  # one camera by name
+print3d snapshot <name> --all         # every camera, "CAM: /path.jpg" per line
 ```
 
-Open the JPEG with the Read tool and describe what you see (progress,
+Open each JPEG with the Read tool and describe what you see (progress,
 spaghetti, a part off the plate, an empty or full plate), and show it to the
-user if they want to see it. Klipper printers use Moonraker's webcam; Bambu
-A1/P1 use the port-6000 camera (one viewer at a time, so it can fail while
-Bambu Handy or printvoyant is watching); Bambu X1/H2 use RTSPS via ffmpeg
-and need "LAN Mode Liveview" on. Prusas over PrusaLink have no camera.
+user if they want to see it. Before `--start` after a finished job, a
+picture of the plate tells you whether it's clear; still ask the user if it
+isn't plainly empty. Some printers have a second camera looking down at the
+plate: `--all` shows every camera by name (use the one that shows the bed
+from above for "is the plate clear?"). A failed camera prints
+`CAM: failed: ...` and the rest still work.
+
+Klipper printers use Moonraker's webcams (an RTSP one gets its login from
+`camera-<cam>.auth` in the profile; like access codes, the user puts it
+there, not you). Bambu A1/P1 use the port-6000 camera (one viewer at a
+time, so it can fail while Bambu Handy or printvoyant is watching); Bambu
+X1/H2 use RTSPS via ffmpeg and need "LAN Mode Liveview" on. Prusas over
+PrusaLink have no camera.
 
 ## Commands
 

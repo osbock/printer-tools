@@ -1,9 +1,12 @@
 """Camera snapshots for print3d: one JPEG from a printer's camera.
 
-- Klipper/Moonraker: the first webcam Moonraker lists (`/server/webcams/list`,
-  skipping iframe and disabled entries).  Its snapshot URL is relative and is
-  served by the printer's web server (port 80, or "web_port" in
-  printer.json), not by Moonraker.  The webcam's rotation and flips are
+- Klipper/Moonraker: every webcam Moonraker lists (`/server/webcams/list`,
+  skipping iframe and disabled entries), the first by default.  A snapshot
+  URL is usually relative and is served by the printer's web server (port 80,
+  or "web_port" in printer.json), not by Moonraker.  A webcam with no
+  snapshot URL but an rtsp:// stream URL is read with ffmpeg; its login, if
+  it needs one, goes in profiles/<name>/camera-<webcam>.auth as
+  user:password, not in Moonraker (which anyone on the network can read).  The webcam's rotation and flips are
   applied (Pillow, or ffmpeg if Pillow is missing).
 - Bambu A1 / P1 (serial 030..., 01S..., 01P...): JPEG frames over TLS on
   port 6000.  This camera serves one viewer at a time.
@@ -40,17 +43,37 @@ def _jpeg(data, what):
 
 
 # ---- Moonraker ----------------------------------------------------------------
-def _moonraker_webcam(printer):
+def _moonraker_webcams(printer):
+    """Moonraker's webcams that can give a picture: enabled, not iframe pages,
+    with a snapshot URL or an RTSP stream."""
     base = f"http://{printer['host']}:{printer.get('port', 7125)}"
     try:
         r = json.load(urllib.request.urlopen(f"{base}/server/webcams/list", timeout=10))
     except OSError as e:
         sys.exit(f"can't reach Moonraker at {base} ({e})")
-    for cam in r.get("result", {}).get("webcams", []):
-        if cam.get("enabled", True) and cam.get("service") != "iframe" \
-                and cam.get("snapshot_url"):
-            return cam
-    sys.exit("Moonraker lists no webcam with a snapshot URL")
+    return [c for c in r.get("result", {}).get("webcams", [])
+            if c.get("enabled", True) and c.get("service") != "iframe"
+            and (c.get("snapshot_url") or _is_rtsp(c.get("stream_url")))]
+
+
+def _is_rtsp(url):
+    return (url or "").lower().startswith(("rtsp://", "rtsps://"))
+
+
+def auth_path(profile, name):
+    return os.path.join(bambu._conf(), "profiles", profile, f"camera-{name}.auth")
+
+
+def _camera_auth(profile, name):
+    """(user, password) from profiles/<profile>/camera-<name>.auth
+    ("user:password", one line), or None."""
+    path = auth_path(profile, name)
+    if not os.path.exists(path):
+        return None
+    with open(path) as f:
+        line = f.read().strip()
+    user, _, pw = line.partition(":")
+    return user, pw
 
 
 def _transform(data, rotation=0, flip_h=False, flip_v=False):
@@ -90,16 +113,31 @@ def _transform(data, rotation=0, flip_h=False, flip_v=False):
     return r.stdout
 
 
-def moonraker_snapshot(printer):
-    cam = _moonraker_webcam(printer)
-    web = f"http://{printer['host']}:{printer.get('web_port', 80)}/"
-    url = urllib.parse.urljoin(web, cam["snapshot_url"])
-    try:
-        data = urllib.request.urlopen(url, timeout=15).read()
-    except OSError as e:
-        sys.exit(f"couldn't fetch the snapshot from {url} ({e}); if the printer's "
-                 "web interface is on another port, set \"web_port\" in printer.json")
-    data = _jpeg(data, f"webcam '{cam.get('name')}' ({url})")
+def moonraker_snapshot(printer, profile, cam):
+    name = cam.get("name", "webcam")
+    if cam.get("snapshot_url"):
+        web = f"http://{printer['host']}:{printer.get('web_port', 80)}/"
+        url = urllib.parse.urljoin(web, cam["snapshot_url"])
+        try:
+            data = urllib.request.urlopen(url, timeout=15).read()
+        except OSError as e:
+            sys.exit(f"couldn't fetch webcam '{name}' from {url} ({e}); if the "
+                     "printer's web interface is on another port, set \"web_port\" "
+                     "in printer.json")
+        data = _jpeg(data, f"webcam '{name}' ({url})")
+    else:
+        u = urllib.parse.urlsplit(cam["stream_url"])
+        auth = _camera_auth(profile, name)
+        secrets = []
+        if auth:
+            cred = ":".join(urllib.parse.quote(x, safe="") for x in auth)
+            secrets = [auth[1], urllib.parse.quote(auth[1], safe="")]
+            u = u._replace(netloc=f"{cred}@{u.netloc.rpartition('@')[2]}")
+        hint = (f"Check the login in {auth_path(profile, name)} (user:password)"
+                if auth else f"If the camera needs a login, put user:password in "
+                             f"{auth_path(profile, name)}")
+        data = _rtsp_frame(urllib.parse.urlunsplit(u), secrets,
+                           f"webcam '{name}' ({cam['stream_url']})", hint)
     return _transform(data, cam.get("rotation"), cam.get("flip_horizontal"),
                       cam.get("flip_vertical"))
 
@@ -162,19 +200,17 @@ def _ffmpeg():
     return ff
 
 
-def bambu_rtsps_snapshot(printer, profile, timeout=20):
+def _rtsp_frame(url, secrets, what, hint, timeout=20):
+    """One frame from an RTSP(S) stream, with ffmpeg.  The URL (which may hold
+    a password) goes in a concat list file rather than on ffmpeg's command
+    line, where `ps` would show it; `secrets` are blanked out of errors."""
     ff = _ffmpeg()
-    code = bambu.access_code(profile)
-    url = (f"rtsps://{bambu.USER}:{urllib.parse.quote(code, safe='')}@"
-           f"{printer['host']}:{RTSPS_PORT}/streaming/live/1")
     with tempfile.TemporaryDirectory() as td:
-        # The URL (with the access code) goes in a concat list file rather
-        # than on ffmpeg's command line, where `ps` would show it.
         lst = os.path.join(td, "in.ffconcat")
         with open(lst, "w") as f:
             os.fchmod(f.fileno(), 0o600)
-            f.write(f"ffconcat version 1.0\nfile '{url}'\n"
-                    "option rtsp_transport tcp\noption tls_verify 0\n")
+            f.write(f"ffconcat version 1.0\nfile '{url}'\noption rtsp_transport tcp\n"
+                    + ("option tls_verify 0\n" if url.lower().startswith("rtsps") else ""))
         out = os.path.join(td, "out.jpg")
         cmd = [ff, "-hide_banner", "-loglevel", "error", "-f", "concat", "-safe", "0",
                "-protocol_whitelist", "file,rtsp,rtsps,tcp,tls,udp,rtp",
@@ -188,35 +224,75 @@ def bambu_rtsps_snapshot(printer, profile, timeout=20):
                 and os.path.getsize(out) > 0:
             with open(out, "rb") as f:
                 return f.read()
-    err = err.replace(code, "***").replace(urllib.parse.quote(code, safe=""), "***").strip()
-    sys.exit(f"couldn't read {profile}'s camera over RTSPS (port {RTSPS_PORT}): "
-             f"{err.splitlines()[-1] if err else 'ffmpeg failed'}.  Turn on "
-             "\"LAN Mode Liveview\" on the printer (Settings > Network / General) "
-             "and check the access code.")
+    for x in secrets:
+        if x:
+            err = err.replace(x, "***")
+    err = err.strip()
+    sys.exit(f"couldn't read {what}: "
+             f"{err.splitlines()[-1] if err else 'ffmpeg failed'}.  {hint}")
+
+
+def bambu_rtsps_snapshot(printer, profile):
+    code = bambu.access_code(profile)
+    url = (f"rtsps://{bambu.USER}:{urllib.parse.quote(code, safe='')}@"
+           f"{printer['host']}:{RTSPS_PORT}/streaming/live/1")
+    return _rtsp_frame(url, [code, urllib.parse.quote(code, safe="")],
+                       f"{profile}'s camera over RTSPS (port {RTSPS_PORT})",
+                       "Turn on \"LAN Mode Liveview\" on the printer (Settings > "
+                       "Network / General) and check the access code.")
 
 
 # ---- entry point --------------------------------------------------------------
-def snapshot(printer, profile):
-    """JPEG bytes from the printer's camera."""
+def cameras(printer, profile):
+    """[(name, grab), ...]: the printer's cameras; grab() returns JPEG bytes."""
     kind = printer.get("type", "moonraker")
     if kind == "prusalink":
-        sys.exit(f"'{profile}' (PrusaLink) has no camera print3d can read")
+        return []
     if kind == "bambu":
-        if bambu_kind(printer) == "rtsps":
-            return bambu_rtsps_snapshot(printer, profile)
-        return bambu_jpeg_snapshot(printer, profile)
-    return moonraker_snapshot(printer)
+        fn = bambu_rtsps_snapshot if bambu_kind(printer) == "rtsps" else bambu_jpeg_snapshot
+        return [("camera", lambda: fn(printer, profile))]
+    return [(c.get("name", "webcam"), lambda c=c: moonraker_snapshot(printer, profile, c))
+            for c in _moonraker_webcams(printer)]
 
 
-def default_path(profile):
+def default_path(profile, name=None):
     d = os.path.expanduser("~/.cache/print3d/snapshots")
     os.makedirs(d, exist_ok=True)
-    return os.path.join(d, f"{profile}-{time.strftime('%Y%m%d-%H%M%S')}.jpg")
+    tag = f"{profile}-{name}" if name else profile
+    return os.path.join(d, f"{tag}-{time.strftime('%Y%m%d-%H%M%S')}.jpg")
 
 
-def save(printer, profile, path=None):
-    data = snapshot(printer, profile)
-    path = os.path.abspath(os.path.expanduser(path or default_path(profile)))
-    with open(path, "wb") as f:
-        f.write(data)
-    return path
+def save(printer, profile, path=None, camera=None, every=False):
+    """Save pictures; [(camera name, path or None, error or None), ...].
+    One camera (the first, or `camera`) unless `every`; then a failing
+    camera is reported and the rest still taken."""
+    cams = cameras(printer, profile)
+    if not cams:
+        sys.exit(f"'{profile}' has no camera print3d can read")
+    if camera:
+        pick = [c for c in cams if c[0] == camera]
+        if not pick:
+            sys.exit(f"'{profile}' has no camera '{camera}' (it has: "
+                     f"{', '.join(n for n, _ in cams)})")
+        cams = pick
+    elif not every:
+        cams = cams[:1]
+    out = []
+    for name, grab in cams:
+        if path and len(cams) > 1:
+            root, ext = os.path.splitext(os.path.expanduser(path))
+            dest = f"{root}-{name}{ext or '.jpg'}"
+        else:
+            dest = path or default_path(profile, name if every or camera else None)
+        try:
+            data = grab()
+        except SystemExit as e:
+            if not every:
+                raise
+            out.append((name, None, str(e)))
+            continue
+        dest = os.path.abspath(os.path.expanduser(dest))
+        with open(dest, "wb") as f:
+            f.write(data)
+        out.append((name, dest, None))
+    return out
