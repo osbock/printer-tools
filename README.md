@@ -67,9 +67,12 @@ print3d print u1 a.stl b.stl --name job            # slice and upload, don't sta
 print3d print u1 a.stl b.stl --name job --start    # slice, upload and print
 print3d send  u1 plate.gcode --start               # upload an existing G-code
 print3d slice u1 a.stl --set sparse_infill_density=30%   # override a setting for this job
+print3d print u1 a.stl --brim --start              # with the profile's brim
 ```
 
 Repeat a file to print copies. Slicing reports time and filament, and adds preview thumbnails. `--start` refuses if the printer is printing, paused or busy; make sure the plate is clear.
+
+Jobs print without a brim unless you pass `--brim`, which uses the brim the profile sets (OrcaSlicer's `brim_type`, PrusaSlicer's `brim_width`). A `--set brim_type=...` (or `--set brim_width=...` on PrusaSlicer) also takes precedence over the no-brim default.
 
 ### Multi-tool printers (OrcaSlicer)
 

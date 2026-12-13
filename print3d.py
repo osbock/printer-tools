@@ -609,8 +609,13 @@ def slice_orca(profile, models, out_path, overrides=(), tool=1, changes=(), proj
 def process_overrides(a):
     """--set values plus the shortcut flags."""
     sets = list(a.set)
-    if a.no_tower and load_printer(a.profile, need_host=False).get("slicer") != "prusaslicer":
+    prusa = load_printer(a.profile, need_host=False).get("slicer") == "prusaslicer"
+    if a.no_tower and not prusa:
         sets.append("enable_prime_tower=0")
+    # No brim unless --brim (which keeps the profile's brim) or a --set names one.
+    brim_key, no_brim = ("brim_width", "brim_width=0") if prusa else ("brim_type", "brim_type=no_brim")
+    if not a.brim and not any(s.partition("=")[0] == brim_key for s in sets):
+        sets.append(no_brim)
     return sets
 
 
@@ -859,6 +864,8 @@ def main():
                             "(PrusaSlicer: --set fill_density=20%%)")
         s.add_argument("--tool", type=int, default=1,
                        help="toolhead to print with, numbered from 1 like the printer (default 1 = T0)")
+        s.add_argument("--brim", action="store_true",
+                       help="print a brim as the profile sets it (default: no brim)")
         s.add_argument("--no-tower", action="store_true",
                        help="no prime tower for colour changes (faster, less filament; "
                             "the U1 still purges the new nozzle with its own macro)")
