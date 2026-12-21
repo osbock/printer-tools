@@ -13,6 +13,7 @@ $PRINT3D_CONFIG), never in this repo:
     print3d list
     print3d status u1
     print3d snapshot u1                                 # save a camera picture
+    print3d add-camera u1 plate rtsp://wyze-cam.local:554/ch0   # a camera of your own
     print3d slice u1 a.stl b.stl -o plate.gcode         # arrange + slice
     print3d print u1 a.stl b.stl --name job --start     # slice, upload, print
     print3d send  u1 plate.gcode --start                # upload an existing G-code
@@ -742,6 +743,60 @@ def cmd_snapshot(a):
         sys.exit(1)
 
 
+def _printer_json(profile):
+    path = os.path.join(bambu._conf(), "profiles", profile, "printer.json")
+    if not os.path.exists(path):
+        sys.exit(f"no profile '{profile}' (see print3d list)")
+    return path
+
+
+def cmd_add_camera(a):
+    path = _printer_json(a.profile)
+    with open(path) as f:
+        cfg = json.load(f)
+    u = urllib.parse.urlsplit(a.url)
+    if u.scheme not in ("rtsp", "rtsps", "http", "https"):
+        sys.exit("the URL must be rtsp://, rtsps:// (a stream) or http(s):// (a JPEG snapshot)")
+    if u.username or u.password:
+        sys.exit("leave the login out of the URL: put user:password in "
+                 f"{camera.auth_path(a.profile, a.name)} instead")
+    cam = {"name": a.name}
+    cam["stream_url" if u.scheme.startswith("rtsp") else "snapshot_url"] = a.url
+    if a.rotation:
+        cam["rotation"] = a.rotation
+    if a.flip_horizontal:
+        cam["flip_horizontal"] = True
+    if a.flip_vertical:
+        cam["flip_vertical"] = True
+    cams = [c for c in cfg.get("cameras", []) if c.get("name") != a.name]
+    replaced = len(cams) != len(cfg.get("cameras", []))
+    cfg["cameras"] = cams + [cam]
+    with open(path, "w") as f:
+        json.dump(cfg, f, indent=1)
+        f.write("\n")
+    print(f"{'updated' if replaced else 'added'} camera '{a.name}' for {a.profile}: {a.url}")
+    auth = camera.auth_path(a.profile, a.name)
+    print(f"login: {auth}" if os.path.exists(auth) else
+          f"if it needs a login, put user:password in {auth}")
+
+
+def cmd_remove_camera(a):
+    path = _printer_json(a.profile)
+    with open(path) as f:
+        cfg = json.load(f)
+    cams = [c for c in cfg.get("cameras", []) if c.get("name") != a.name]
+    if len(cams) == len(cfg.get("cameras", [])):
+        sys.exit(f"{a.profile} has no camera '{a.name}' in printer.json")
+    if cams:
+        cfg["cameras"] = cams
+    else:
+        cfg.pop("cameras")
+    with open(path, "w") as f:
+        json.dump(cfg, f, indent=1)
+        f.write("\n")
+    print(f"removed camera '{a.name}' from {a.profile} (its .auth file, if any, is left)")
+
+
 def _status(a):
     if is_prusalink(a.profile):
         return prusa.status(load_printer(a.profile), a.profile)
@@ -884,9 +939,28 @@ def main():
                         "<profile>-<time>.jpg; with several cameras the camera's "
                         "name goes before .jpg)")
     s.add_argument("--camera", metavar="NAME",
-                   help="which camera (default: the first; a Moonraker webcam name)")
+                   help="which camera (default: the first; a Moonraker webcam name "
+                        "or one from add-camera)")
     s.add_argument("--all", action="store_true", help="a picture from every camera")
     s.set_defaults(fn=cmd_snapshot)
+
+    s = sub.add_parser("add-camera",
+                       help="add (or replace) a camera of your own, kept in the profile on "
+                            "this computer rather than on the printer")
+    s.add_argument("profile")
+    s.add_argument("name", help="a name for it, e.g. plate")
+    s.add_argument("url", help="rtsp://host:554/path (stream) or http://host/snap.jpg; "
+                               "no login in it (that goes in camera-NAME.auth)")
+    s.add_argument("--rotation", type=int, choices=(0, 90, 180, 270), default=0,
+                   help="turn the picture clockwise")
+    s.add_argument("--flip-horizontal", action="store_true")
+    s.add_argument("--flip-vertical", action="store_true")
+    s.set_defaults(fn=cmd_add_camera)
+
+    s = sub.add_parser("remove-camera", help="remove a camera added with add-camera")
+    s.add_argument("profile")
+    s.add_argument("name")
+    s.set_defaults(fn=cmd_remove_camera)
 
     for nm, fn, hlp in (("slice", cmd_slice, "slice models to a G-code file"),
                         ("print", cmd_print, "slice and upload (add --start to print)")):

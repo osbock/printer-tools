@@ -64,6 +64,7 @@ print3d status mk4
 print3d status u1                                  # ready? temperatures, progress, time left
 print3d status u1 --snapshot                       # ... and save a camera picture
 print3d snapshot u1 -o u1.jpg                      # one picture from the printer's camera
+print3d add-camera u1 plate rtsp://cam.local/ch0   # a camera kept in the profile, not on the printer
 print3d slice u1 a.stl b.stl -o plate.gcode        # lay out on one plate and slice
 print3d print u1 a.stl b.stl --name job            # slice and upload, don't start
 print3d print u1 a.stl b.stl --name job --start    # slice, upload and print
@@ -98,15 +99,16 @@ On a Bambu printer, `--tool N` and `--change-at Z:TOOL` mean AMS slot N; the job
 `print3d snapshot NAME` saves one JPEG from the printer's camera and prints its path (default `~/.cache/print3d/snapshots/NAME-TIME.jpg`, or `-o FILE.jpg`). With more than one camera, `--camera CAM` picks one and `--all` takes a picture from each (`CAM: path` per line). `status --snapshot` takes one from every camera after the status. Claude Code uses it to look at a print, or at the plate to see whether it's clear.
 
 - **Klipper/Moonraker:** the webcams Moonraker lists (iframe entries skipped), the first by default, fetched from the printer's web server on port 80, with each webcam's rotation and flips applied. If the web interface is on another port, add `"web_port": 8080` to `printer.json`.
-- **An extra RTSP camera on a Klipper printer** (a Wyze with Thingino firmware, say): add it to Moonraker's webcam list with its `rtsp://` stream URL and no snapshot URL, e.g. in `moonraker.conf`:
+- **A camera of your own, on any printer** (a Wyze with Thingino firmware looking down at the plate, say): add it to the profile, so it lives only on this computer and the printer never has to store it:
 
-  ```ini
-  [webcam plate]
-  service: rtsp
-  stream_url: rtsp://wyze-cam.local:554/ch0
+  ```bash
+  print3d add-camera u1 plate rtsp://wyze-cam.local:554/ch0   # a stream, read with ffmpeg
+  print3d add-camera mk4 top http://cam.local/snapshot.jpg     # or a JPEG snapshot URL
+  print3d remove-camera u1 plate
   ```
 
-  or with `curl -X POST http://PRINTER:7125/server/webcams/item -H 'Content-Type: application/json' -d '{"name": "plate", "service": "rtsp", "stream_url": "rtsp://wyze-cam.local:554/ch0"}'`. Leave the login out of the URL: Moonraker shows its webcam list to anyone on your network. Put it in `~/.config/print3d/profiles/NAME/camera-plate.auth` as one `user:password` line instead. print3d reads it with `ffmpeg`. (Fluidd and Mainsail can't play RTSP in a browser, so they show nothing for it.)
+  It goes in the `"cameras"` list in `printer.json` (`--rotation 90|180|270`, `--flip-horizontal` and `--flip-vertical` turn the picture). Leave the login out of the URL: put it in `~/.config/print3d/profiles/NAME/camera-plate.auth` as one `user:password` line. These cameras come after the printer's own, a name the printer also uses replaces the printer's camera, and they still work when the printer can't be reached.
+- **Or as a Moonraker webcam:** an RTSP camera can also go in Moonraker's webcam list (an `rtsp://` stream URL, no snapshot URL), where print3d picks it up too, with the login still in `camera-NAME.auth`. Moonraker shows that list, URL included, to anyone on your network, and Fluidd and Mainsail can't play RTSP in a browser, so the profile is usually the better place.
 - **Bambu A1 / P1:** the JPEG camera on TLS port 6000. It serves **one viewer at a time**, so it can fail while printvoyant or Bambu's app is watching.
 - **Bambu X1 / H2:** the RTSPS stream on port 322, read with `ffmpeg` (`brew install ffmpeg`). Turn on **LAN Mode Liveview** on the printer. The access code reaches ffmpeg in a temporary file, not on its command line.
 - The kind is guessed from the serial number; `"camera": "jpeg6000"` or `"camera": "rtsps"` in `printer.json` overrides it.

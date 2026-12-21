@@ -14,6 +14,14 @@
   The printer needs "LAN Mode Liveview" switched on.
   "camera": "jpeg6000" or "rtsps" in printer.json overrides the guess.
 - PrusaLink printers have no camera.
+- Any printer: extra cameras listed under "cameras" in the profile's
+  printer.json, each {"name", "stream_url" (rtsp://...) or "snapshot_url"
+  (http://..., a JPEG), and optionally "rotation", "flip_horizontal",
+  "flip_vertical"}.  They live only on this computer, so the printer never
+  has to store them; the login goes in camera-<name>.auth as above.  They
+  come after the printer's own cameras, and one with the same name as a
+  printer camera replaces it.  `print3d add-camera` / `remove-camera` edit
+  the list.
 """
 import io
 import json
@@ -114,12 +122,19 @@ def _transform(data, rotation=0, flip_h=False, flip_v=False):
 
 
 def moonraker_snapshot(printer, profile, cam):
+    """A picture from a webcam entry (Moonraker's, or one from printer.json)."""
     name = cam.get("name", "webcam")
     if cam.get("snapshot_url"):
         web = f"http://{printer['host']}:{printer.get('web_port', 80)}/"
         url = urllib.parse.urljoin(web, cam["snapshot_url"])
+        req = urllib.request.Request(url)
+        auth = _camera_auth(profile, name)
+        if auth:
+            import base64
+            req.add_header("Authorization", "Basic " + base64.b64encode(
+                ":".join(auth).encode()).decode())
         try:
-            data = urllib.request.urlopen(url, timeout=15).read()
+            data = urllib.request.urlopen(req, timeout=15).read()
         except OSError as e:
             sys.exit(f"couldn't fetch webcam '{name}' from {url} ({e}); if the "
                      "printer's web interface is on another port, set \"web_port\" "
@@ -243,8 +258,18 @@ def bambu_rtsps_snapshot(printer, profile):
 
 
 # ---- entry point --------------------------------------------------------------
-def cameras(printer, profile):
-    """[(name, grab), ...]: the printer's cameras; grab() returns JPEG bytes."""
+def profile_cameras(printer):
+    """The "cameras" list in printer.json: extra cameras kept on this computer."""
+    cams = printer.get("cameras") or []
+    for c in cams:
+        if not c.get("name") or not (c.get("snapshot_url") or _is_rtsp(c.get("stream_url"))):
+            sys.exit(f"printer.json camera {c!r} needs a name and an rtsp:// stream_url "
+                     "or an http:// snapshot_url")
+    return cams
+
+
+def printer_cameras(printer, profile):
+    """[(name, grab), ...] for the cameras the printer itself reports."""
     kind = printer.get("type", "moonraker")
     if kind == "prusalink":
         return []
@@ -253,6 +278,23 @@ def cameras(printer, profile):
         return [("camera", lambda: fn(printer, profile))]
     return [(c.get("name", "webcam"), lambda c=c: moonraker_snapshot(printer, profile, c))
             for c in _moonraker_webcams(printer)]
+
+
+def cameras(printer, profile):
+    """[(name, grab), ...]: the printer's cameras, then the profile's own;
+    grab() returns JPEG bytes.  If the printer can't be asked for its
+    cameras, the profile's still work."""
+    extra = profile_cameras(printer)
+    try:
+        own = printer_cameras(printer, profile)
+    except SystemExit as e:
+        if not extra:
+            raise
+        print(f"note: {e}; using the cameras in printer.json only", file=sys.stderr)
+        own = []
+    names = {c["name"] for c in extra}
+    return ([(n, g) for n, g in own if n not in names]
+            + [(c["name"], lambda c=c: moonraker_snapshot(printer, profile, c)) for c in extra])
 
 
 def default_path(profile, name=None):

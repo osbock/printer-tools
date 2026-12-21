@@ -63,6 +63,15 @@ time, so it can fail while Bambu Handy or printvoyant is watching); Bambu
 X1/H2 use RTSPS via ffmpeg and need "LAN Mode Liveview" on. Prusas over
 PrusaLink have no camera.
 
+Any profile can also list cameras of its own in `printer.json`, kept on
+this computer, not on the printer: `print3d add-camera <name> <cam> <url>`
+(rtsp:// stream or http:// JPEG; login in `camera-<cam>.auth`, never in the
+URL) and `print3d remove-camera <name> <cam>`. They show up in
+`snapshot --camera` / `--all` like the printer's own. If a camera the user
+expects is missing, look in the profile first. Don't add it to the
+printer's (Moonraker's) webcam list: the user may have taken it off on
+purpose.
+
 ## Commands
 
 ```bash
