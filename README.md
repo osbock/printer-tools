@@ -88,6 +88,17 @@ print3d print u1 cap.stl --tool 3 --change-at 2.85:2 --no-tower --purge-at-start
 
 Tools are numbered from 1 as on the printer. `--change-at Z:TOOL` (repeatable) switches toolhead at the layer printed at height Z, the same as a filament change on the GUI's layer slider; a height between layers snaps to the next layer, and it prints where each switch landed. The switch uses the printer's tool-change sequence and a prime tower; `--no-tower` skips the tower (faster, less filament, but no wipe before the new colour's first layer). Without the tower, a filament loaded just before the print may not have reached the nozzle by the switch: on a small plate of menorahs with two-layer flames, the whole first yellow layer failed. Keep the tower for small plates or thin colour bands, or add `--purge-at-start` (Snapmaker U1): during the start G-code, right after the first tool's pre-extrude, it heats each tool `--change-at` switches to, runs the U1's own `SM_PRINT_PREEXTRUDE_FILAMENT` for it, and turns it off again until its switch.
 
+To mix materials in one job, `--tool-profile TOOL:PROFILE` (repeatable) gives a toolhead the filament settings of another profile for the same printer model; everything else comes from the job's own profile. For example, a PETG part whose supports touch it only through PLA, which peels off cleanly at zero gap:
+
+```bash
+print3d slice u1-petg part.stl --tool 4 --tool-profile 3:u1 --brim \
+  --set enable_support=1 --set support_interface_filament=3 \
+  --set support_top_z_distance=0 --set support_bottom_z_distance=0 \
+  --set support_interface_top_layers=3 --set support_interface_spacing=0 -o part.gcode
+```
+
+It names the material each such tool is set up for, and warns if the printer reports a different one loaded there or if nothing in the job uses that tool. Every layer with both materials costs two tool changes and some prime tower, so check the time and grams.
+
 A model can also be a 3MF whose parts are already set to filaments, such as a two-colour model with its red and white parts side by side (`print3d print u1 cap.3mf cap.3mf --start`). Each part prints with the toolhead its filament number names, so leave out `--tool`. OrcaSlicer's CLI won't take a 3MF together with a filament per object, so with a 3MF in the job any STLs print with tool 1, and `--tool` is refused unless the job is all 3MFs, where it is ignored. Slicing names the tools the 3MF parts use.
 
 On a Snapmaker U1, `status` also lists what each toolhead has loaded (`tool 2: PLA SnapSpeed #E2DEDB`), and the slice colours each filament slot to match, so previews show real colours. On the U1 a tool change adds about 1½ minutes and 0.6 g with the tower; without it the U1 still heats and purges the new nozzle with its own macro.

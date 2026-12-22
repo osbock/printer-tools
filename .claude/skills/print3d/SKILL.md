@@ -91,6 +91,12 @@ print3d send  <name> plate.gcode --start             # existing G-code
 - `--change-at Z:TOOL` (repeatable) switches toolhead at the layer printed at
   height Z; designs that need it say which Z. Check the "switches to tool N
   at layer L" lines it prints, and `grep -nE '^T[0-9]' plate.gcode`.
+- `--tool-profile TOOL:PROFILE` (repeatable) gives a toolhead another
+  profile's filament settings (same printer model), to mix materials: e.g.
+  PETG from tool 4 with a PLA support interface from tool 3 is
+  `slice u1-petg part.stl --tool 4 --tool-profile 3:u1 --set enable_support=1
+  --set support_interface_filament=3 --set support_top_z_distance=0`. Don't
+  print past a "WARNING: tool N has X loaded" line without asking the user.
 - `--no-tower` drops the prime tower for colour changes (faster, less
   filament). The default keeps it; keep it for small plates or thin colour
   bands, and when a filament was loaded just before the print (a no-tower

@@ -385,13 +385,74 @@ def loaded_colours(profile):
         return []
 
 
-def filament_slots(profile, fil_path, tool, td):
-    """One filament preset per toolhead 1..tool, coloured like what's loaded."""
+def loaded_types(profile):
+    """{tool or AMS slot: filament type ('PLA', 'PETG')} for what's loaded; {}
+    if the printer can't be asked or doesn't report them."""
+    c = load_printer(profile, need_host=False, must_exist=False)
+    if "host" not in c:
+        return {}
+    if c.get("type") == "bambu":
+        return bambu.loaded_types(c, profile) if bambu._find_code(profile) else {}
+    try:
+        r = json.load(urllib.request.urlopen(
+            f"{printer_cfg(profile)}/printer/objects/query?print_task_config", timeout=5))
+        types = r["result"]["status"]["print_task_config"]["filament_type"]
+        return dict(enumerate(types, 1))
+    except Exception:
+        return {}
+
+
+def parse_tool_profiles(items):
+    """['3:u1', ...] -> {3: 'u1'}"""
+    out = {}
+    for item in items:
+        t, _, name = item.partition(":")
+        if not t.isdigit() or int(t) < 1 or not name:
+            sys.exit(f"--tool-profile wants TOOL:PROFILE, e.g. 3:u1 (got '{item}')")
+        if int(t) in out:
+            sys.exit(f"--tool-profile names tool {t} twice")
+        out[int(t)] = name
+    return out
+
+
+def tool_filaments(profile, tool_profiles):
+    """{tool: filament preset path} for --tool-profile, after checking that each
+    profile is for the same printer model, and warning when the filament loaded
+    in the tool isn't the type its settings are for."""
+    if not tool_profiles:
+        return {}
+    def setting(path, key):
+        v = json.load(open(path)).get(key, "?")
+        return v[0] if isinstance(v, list) else v
+
+    model = lambda p: setting(profile_paths(p)["machine"], "printer_model")
+    loaded = loaded_types(profile)
+    n_tools = len(json.load(open(profile_paths(profile)["machine"])).get("nozzle_diameter", []))
+    out = {}
+    for t, name in sorted(tool_profiles.items()):
+        if load_printer(name, need_host=False).get("slicer") == "prusaslicer":
+            sys.exit(f"--tool-profile: '{name}' is a PrusaSlicer profile")
+        if model(name) != model(profile):
+            sys.exit(f"--tool-profile: '{name}' is for a {model(name)}, not a {model(profile)}")
+        if n_tools > 1 and t > n_tools:
+            sys.exit(f"--tool-profile: this printer has {n_tools} toolheads, not {t}")
+        out[t] = profile_paths(name)["filament"]
+        want = setting(out[t], "filament_type")
+        print(f"  tool {t} uses {want} settings from '{name}'")
+        if not loaded:
+            print(f"  note: couldn't check what tool {t} has loaded")
+        elif loaded.get(t, "NONE").upper() != want.upper():
+            print(f"  WARNING: tool {t} has {loaded.get(t, 'NONE')} loaded, but its settings are for {want}")
+    return out
+
+
+def filament_slots(profile, fil_path, tool, td, tool_fils=None):
+    """One filament preset per toolhead 1..tool, coloured like what's loaded.
+    tool_fils: {tool: preset path} for tools that don't use fil_path."""
     colours = loaded_colours(profile)
-    base = json.load(open(fil_path))
     paths = []
     for i in range(tool):
-        d = dict(base)
+        d = json.load(open((tool_fils or {}).get(i + 1, fil_path)))
         if i < len(colours):
             d["filament_colour"] = [colours[i]]
         path = os.path.join(td, f"filament_{i + 1}.json")
@@ -496,10 +557,12 @@ def report_changes(gcode_path):
 
 
 def slice_models(profile, models, out_path, overrides=(), tool=1, changes=(), filament=None,
-                 purge=False):
+                 purge=False, tool_profiles=None):
     """Slice with the profile's slicer, add previews and report the result.
     For a Bambu printer out_path is a sliced project (.gcode.3mf)."""
     printer = load_printer(profile, need_host=False)
+    if tool_profiles and printer.get("slicer") == "prusaslicer":
+        sys.exit("--tool-profile is for OrcaSlicer profiles with several toolheads")
     project = None
     if printer.get("type") == "bambu":
         project = out_path if out_path.endswith(".3mf") else out_path + ".3mf"
@@ -514,7 +577,7 @@ def slice_models(profile, models, out_path, overrides=(), tool=1, changes=(), fi
                      "the filament they were imported with")
         if any(t is None for _, t in changes):
             sys.exit("--change-at wants Z:TOOL for a multi-tool printer")
-        slice_orca(profile, models, out_path, overrides, tool, changes, project)
+        slice_orca(profile, models, out_path, overrides, tool, changes, project, tool_profiles)
     if purge:
         if printer.get("slicer") == "prusaslicer":
             sys.exit("--purge-at-start is for multi-tool printers")
@@ -558,10 +621,13 @@ def slice_models(profile, models, out_path, overrides=(), tool=1, changes=(), fi
     return out_path
 
 
-def slice_orca(profile, models, out_path, overrides=(), tool=1, changes=(), project=None):
+def slice_orca(profile, models, out_path, overrides=(), tool=1, changes=(), project=None,
+               tool_profiles=None):
     """tool is the printer's 1-based toolhead number (tool 2 = T1).
-    changes: [(z, tool), ...] switch toolhead at the layer printed at height z."""
+    changes: [(z, tool), ...] switch toolhead at the layer printed at height z.
+    tool_profiles: {tool: profile} gives a toolhead another profile's filament."""
     p = profile_paths(profile)
+    tool_fils = tool_filaments(profile, tool_profiles)
     proc = overridden_process(p["process"], overrides)
     # A 3MF keeps the filaments set on its objects and parts (a two-colour
     # model), but Orca's CLI refuses a 3MF together with --load-filament-ids,
@@ -578,8 +644,8 @@ def slice_orca(profile, models, out_path, overrides=(), tool=1, changes=(), proj
     with tempfile.TemporaryDirectory() as td:
         # one filament slot per toolhead up to the highest one used; every
         # model is assigned to `tool`, later layers switch per `changes`.
-        n_slots = max([tool] + [t for _, t in changes] + list(mf3_tools))
-        fils = filament_slots(profile, p["filament"], n_slots, td)
+        n_slots = max([tool] + [t for _, t in changes] + list(mf3_tools) + list(tool_fils))
+        fils = filament_slots(profile, p["filament"], n_slots, td, tool_fils)
         proc = fit_flush_matrix(proc, p["machine"], n_slots, td)
         cmd = [ORCA, "--load-settings", f"{p['machine']};{proc}",
                "--load-filaments", ";".join(fils),
@@ -603,6 +669,11 @@ def slice_orca(profile, models, out_path, overrides=(), tool=1, changes=(), proj
         if len(produced) > 1:
             print(f"note: {len(produced)} plates; keeping plate_1 only")
         os.replace(os.path.join(td, sorted(produced)[0]), out_path)
+        if tool_fils:
+            with open(out_path, errors="replace") as f:
+                used = {int(m[1]) + 1 for m in (re.match(r"\s*T(\d+)\b", l) for l in f) if m}
+            for t in sorted(set(tool_fils) - used):
+                print(f"  note: nothing in this job prints with tool {t}")
         if project:
             if not os.path.exists(os.path.join(td, "plate.gcode.3mf")):
                 sys.exit("OrcaSlicer sliced but wrote no .gcode.3mf")
@@ -627,7 +698,8 @@ def cmd_slice(a):
     ext = ".gcode.3mf" if is_bambu(a.profile) else ".gcode"
     out = a.output or os.path.join(os.getcwd(), (a.name or "plate") + ext)
     slice_models(a.profile, a.models, out, process_overrides(a), a.tool,
-                 parse_changes(a.change_at), a.filament, a.purge_at_start)
+                 parse_changes(a.change_at), a.filament, a.purge_at_start,
+                 parse_tool_profiles(a.tool_profile))
 
 
 # ---- printer ---------------------------------------------------------------
@@ -872,7 +944,8 @@ def cmd_print(a):
     ext = ".gcode.3mf" if is_bambu(a.profile) else ".gcode"
     out = os.path.join(tempfile.gettempdir(), name + ext)
     out = slice_models(a.profile, a.models, out, process_overrides(a), a.tool,
-                       parse_changes(a.change_at), a.filament, a.purge_at_start)
+                       parse_changes(a.change_at), a.filament, a.purge_at_start,
+                 parse_tool_profiles(a.tool_profile))
     send(a.profile, out, a.start)
 
 
@@ -973,6 +1046,9 @@ def main():
                             "(PrusaSlicer: --set fill_density=20%%)")
         s.add_argument("--tool", type=int, default=1,
                        help="toolhead to print with, numbered from 1 like the printer (default 1 = T0)")
+        s.add_argument("--tool-profile", action="append", default=[], metavar="TOOL:PROFILE",
+                       help="use another profile's filament settings for TOOL, to mix "
+                            "materials in one job, e.g. --tool-profile 3:u1; repeatable")
         s.add_argument("--brim", action="store_true",
                        help="print a brim as the profile sets it (default: no brim)")
         s.add_argument("--no-tower", action="store_true",

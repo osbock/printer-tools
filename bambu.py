@@ -278,6 +278,16 @@ def loaded_colours(printer, profile):
     return ams or [c for _, _, c in t]
 
 
+def loaded_types(printer, profile):
+    """{slot: filament type} for the AMS slots (or the external spool as 1)."""
+    try:
+        with Printer(printer, profile) as p:
+            t = trays(p.report(timeout=5))
+    except SystemExit:
+        return {}
+    return {s: k for s, k, _ in t if s != "ext"} or {1: k for _, k, _ in t}
+
+
 # ---- sliced project --------------------------------------------------------------
 def replace_gcode(project, gcode_path):
     """Put an edited plate G-code back into a sliced .gcode.3mf (and its md5)."""
