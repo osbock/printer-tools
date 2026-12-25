@@ -69,6 +69,8 @@ print3d slice u1 a.stl b.stl -o plate.gcode        # lay out on one plate and sl
 print3d print u1 a.stl b.stl --name job            # slice and upload, don't start
 print3d print u1 a.stl b.stl --name job --start    # slice, upload and print
 print3d send  u1 plate.gcode --start               # upload an existing G-code
+print3d cancel u1                                  # stop the current print for good
+print3d cancel u1 --job job                        # ... only if it's the job called "job"
 print3d slice u1 a.stl --set sparse_infill_density=30%   # override a setting for this job
 print3d print u1 a.stl --brim --start              # with the profile's brim
 ```

@@ -17,6 +17,7 @@ $PRINT3D_CONFIG), never in this repo:
     print3d slice u1 a.stl b.stl -o plate.gcode         # arrange + slice
     print3d print u1 a.stl b.stl --name job --start     # slice, upload, print
     print3d send  u1 plate.gcode --start                # upload an existing G-code
+    print3d cancel u1                                   # stop the current print
 
 A Klipper profile is a full, flattened copy of the settings OrcaSlicer used
 for a real print, taken from the CONFIG_BLOCK at the end of its G-code, so the
@@ -34,6 +35,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
@@ -929,6 +932,48 @@ def send(profile, gcode, start):
     print(f"uploaded {path}" + ("  -> print started" if res.get("print_started") else ""))
 
 
+def job_name(name):
+    """A job's name without folder or G-code extension, for comparing."""
+    return re.sub(r"(\.gcode)?\.3mf$|\.b?gcode$", "", os.path.basename(name or ""), flags=re.I)
+
+
+def cancel(profile, only=None):
+    """Stop the current print for good.  `only`: refuse if it's another job."""
+    def check(name):
+        if only and job_name(only) != job_name(name):
+            sys.exit(f"{profile} is printing {name or 'an unnamed job'}, not {only}; "
+                     "cancelled nothing")
+    if is_prusalink(profile):
+        return prusa.cancel(load_printer(profile), profile, check)
+    if is_bambu(profile):
+        return bambu.cancel(load_printer(profile), profile, check)
+    base = printer_cfg(profile)
+    ps = get_state(base)["print_stats"]
+    if ps["state"] not in ("printing", "paused"):
+        sys.exit(f"nothing to cancel on {profile} (job: {ps['state']})")
+    check(ps["filename"])
+    req = urllib.request.Request(f"{base}/printer/print/cancel", data=b"", method="POST")
+    try:
+        urllib.request.urlopen(req, timeout=60).read()
+    except urllib.error.HTTPError as e:
+        sys.exit(f"{profile} refused to cancel: HTTP {e.code} "
+                 f"{e.read().decode(errors='replace')[:300]}")
+    except TimeoutError:
+        pass          # it answers only when its cancel macro is done; ask it below
+    for _ in range(15):
+        state = get_state(base)["print_stats"]["state"]
+        if state not in ("printing", "paused"):
+            print(f"cancelled {ps['filename']}")
+            return
+        time.sleep(1)
+    sys.exit(f"sent the cancel, but {profile} still says {state} "
+             f"(check print3d status {profile})")
+
+
+def cmd_cancel(a):
+    cancel(a.profile, a.job)
+
+
 def cmd_set_host(a):
     profile_dir(a.profile)
     c = save_printer(a.profile, host=a.host, port=a.port)
@@ -1077,6 +1122,13 @@ def main():
     s.add_argument("gcode")
     s.add_argument("--start", action="store_true")
     s.set_defaults(fn=cmd_send)
+
+    s = sub.add_parser("cancel", help="stop the current print (it can't be resumed)")
+    s.add_argument("profile")
+    s.add_argument("--job", metavar="NAME",
+                   help="cancel only if this is the job that's printing (the --name it was "
+                        "sent with; the extension doesn't matter)")
+    s.set_defaults(fn=cmd_cancel)
 
     a = ap.parse_args()
     a.fn(a)

@@ -26,6 +26,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -404,6 +405,26 @@ def send(printer, profile, gcode, start):
         _request(printer, profile, path, "POST", b"")
         print("  -> print started", end="")
     print()
+
+
+def cancel(printer, profile, check):
+    """Stop the current job; check(name) exits if it's the wrong one."""
+    s = _request(printer, profile, "/api/v1/status")
+    state, job = s.get("printer", {}).get("state", "?"), s.get("job") or {}
+    if state not in BUSY or "id" not in job:
+        sys.exit(f"nothing to cancel on {profile} ({state})")
+    name = _current_file(printer, profile) or ""
+    check(name)
+    _request(printer, profile, f"/api/v1/job/{job['id']}", "DELETE")
+    for _ in range(30):
+        s = _request(printer, profile, "/api/v1/status")
+        state = s.get("printer", {}).get("state", "?")
+        if state not in BUSY or (s.get("job") or {}).get("id") != job["id"]:
+            print(f"cancelled {name}")
+            return
+        time.sleep(1)
+    sys.exit(f"sent the cancel, but {profile} still says {state} "
+             f"(check print3d status {profile})")
 
 
 def exists(printer, profile, path):

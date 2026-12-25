@@ -327,6 +327,26 @@ def _curl_upload(printer, profile, local, remote):
         sys.exit(f"upload to {profile} failed{hint}: {r.stderr.strip()}")
 
 
+def cancel(printer, profile, check):
+    """Stop the current job; check(name) exits if it's the wrong one."""
+    with Printer(printer, profile) as p:
+        r = p.report()
+        state, name = r.get("gcode_state"), r.get("subtask_name", "")
+        if state not in BUSY:
+            sys.exit(f"nothing to cancel on {profile} ({STATES.get(state, state)})")
+        check(name)
+        p.publish({"print": {"command": "stop", "param": ""}})
+        for m in p.messages(30):
+            pr = m.get("print", {})
+            if pr.get("command") == "stop" and pr.get("result", "success").lower() != "success":
+                sys.exit(f"{profile} refused to cancel: {pr.get('reason') or pr['result']}")
+            if pr.get("gcode_state", state) not in BUSY:
+                print(f"cancelled {name}")
+                return
+    sys.exit(f"sent the cancel, but {profile} didn't confirm within 30 s "
+             f"(check print3d status {profile})")
+
+
 def send(printer, profile, project, start):
     """Upload a .gcode.3mf and optionally start it.  The project's filament
     slots 1..n go to AMS slots 1..n."""

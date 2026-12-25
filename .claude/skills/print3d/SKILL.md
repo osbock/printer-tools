@@ -1,6 +1,6 @@
 ---
 name: print3d
-description: Slice STL files and print them on the user's own 3D printers with the `print3d` command (OrcaSlicer to Klipper/Moonraker printers and Bambu Lab printers in LAN mode, PrusaSlicer to Prusas over PrusaLink). Use when the user asks to print, slice, send to the printer, check a printer, set up a printer, or pick a toolhead/colour for a model.
+description: Slice STL files and print them on the user's own 3D printers with the `print3d` command (OrcaSlicer to Klipper/Moonraker printers and Bambu Lab printers in LAN mode, PrusaSlicer to Prusas over PrusaLink). Use when the user asks to print, slice, send to the printer, check a printer, cancel or stop a print, set up a printer, or pick a toolhead/colour for a model.
 ---
 
 # print3d: slice and print on the user's printers
@@ -79,7 +79,14 @@ print3d slice <name> a.stl b.stl -o plate.gcode      # check time/grams first
 print3d print <name> a.stl b.stl --name job          # slice + upload only
 print3d print <name> a.stl b.stl --name job --start  # slice + upload + print
 print3d send  <name> plate.gcode --start             # existing G-code
+print3d cancel <name> --job job                      # stop the current print
 ```
+
+- `cancel` can't be undone: use it only when the user asks to cancel or stop
+  a print. Give `--job` with the name you expect (from `status`), so another
+  job is never stopped by mistake; it refuses if the names differ. It says
+  "cancelled NAME" once the printer confirms. The plate may hold a partial
+  print afterwards.
 
 - All models go on one plate, laid out automatically (repeat a file for copies).
 - Check the "sliced N model(s) ... time, grams" line is plausible.
